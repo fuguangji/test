@@ -4,81 +4,58 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fuguangji | Lightweight 3D Viewer</title>
+<title>Fuguangji 3D Viewer 2.0</title>
 
 <style>
 *{box-sizing:border-box}
 body{
-    margin:0;
-    overflow:hidden;
-    background:#101722;
-    color:#e6eff8;
-    font-family:Arial,sans-serif;
+ margin:0;overflow:hidden;background:#101722;
+ color:#e6eff8;font-family:Arial,sans-serif
 }
 canvas{display:block}
 #panel{
-    position:absolute;
-    top:14px;left:14px;
-    width:290px;
-    padding:15px;
-    border:1px solid #344c65;
-    border-radius:10px;
-    background:rgba(15,27,42,.94);
-    z-index:2;
+ position:absolute;top:14px;left:14px;width:290px;
+ padding:15px;background:rgba(15,27,42,.94);
+ border:1px solid #344c65;border-radius:10px;
+ z-index:2;max-height:calc(100vh - 28px);
+ overflow:auto
 }
 h2{font-size:18px;margin:0 0 12px}
 button,.file{
-    display:inline-block;
-    padding:9px 11px;
-    margin:3px 2px;
-    background:#254b6e;
-    border:1px solid #527da3;
-    border-radius:5px;
-    color:white;
-    cursor:pointer;
-    font-size:12px;
+ display:inline-block;padding:9px 11px;margin:3px 2px;
+ background:#254b6e;border:1px solid #527da3;
+ border-radius:5px;color:white;cursor:pointer;font-size:12px
 }
 button:hover,.file:hover{background:#3673a5}
+button:disabled{opacity:.4;cursor:default}
 input{display:none}
 #drop{
-    margin:12px 0;
-    padding:20px 8px;
-    border:1px dashed #6384a2;
-    border-radius:7px;
-    text-align:center;
-    color:#abc3da;
-    font-size:12px;
+ margin:12px 0;padding:18px 8px;
+ border:1px dashed #6384a2;border-radius:7px;
+ text-align:center;color:#abc3da;font-size:12px
 }
 #drop.active{background:#254b6e}
-.info{
-    font-size:12px;
-    color:#b5c8d9;
-    line-height:2;
-}
+.info{font-size:12px;color:#b5c8d9;line-height:2}
 #status{
-    color:#85d8ff;
-    font-size:12px;
-    margin-top:8px;
-    overflow-wrap:anywhere;
+ color:#85d8ff;font-size:12px;margin-top:8px;
+ overflow-wrap:anywhere;line-height:1.5
 }
 #help{
-    position:absolute;
-    bottom:14px;left:14px;
-    padding:12px;
-    background:rgba(15,27,42,.85);
-    border-radius:7px;
-    font-size:12px;
-    line-height:1.8;
-    pointer-events:none;
+ position:absolute;bottom:14px;left:14px;
+ padding:12px;background:rgba(15,27,42,.85);
+ border-radius:7px;font-size:12px;line-height:1.8;
+ pointer-events:none
 }
 #fps{
-    position:absolute;
-    top:14px;right:14px;
-    padding:9px 13px;
-    background:rgba(15,27,42,.85);
-    border-radius:7px;
-    font-size:12px;
+ position:absolute;top:14px;right:14px;
+ padding:9px 13px;background:rgba(15,27,42,.85);
+ border-radius:7px;font-size:12px
 }
+#progress{
+ height:3px;background:#263c50;margin-top:10px;
+ overflow:hidden;border-radius:4px
+}
+#bar{height:100%;width:0;background:#85d8ff}
 </style>
 
 <script type="importmap">
@@ -94,41 +71,45 @@ input{display:none}
 <body>
 
 <div id="panel">
-    <h2>3D Model Viewer</h2>
+ <h2>Fuguangji 3D Viewer 2.0</h2>
 
-    <label class="file">
-        開啟 ZIP
-        <input id="file" type="file" accept=".zip">
-    </label>
+ <label class="file">
+  開啟模型 / ZIP
+  <input id="file" type="file"
+   accept=".zip,.glb,.gltf,.obj,.stl,.ply,.fbx,.dae,.3mf">
+ </label>
 
-    <button id="reset">重設視角</button>
-    <button id="gridBtn">網格 ON/OFF</button>
-    <button id="axisBtn">座標軸 ON/OFF</button>
-    <button id="fullBtn">全螢幕</button>
+ <button id="reset">重設視角</button>
+ <button id="gridBtn">網格 ON/OFF</button>
+ <button id="axisBtn">座標軸 ON/OFF</button>
+ <button id="fullBtn">全螢幕</button>
 
-    <div id="drop">
-        將 ZIP 檔案拖曳至此處
-        <br>需包含 OBJ / MTL
-    </div>
+ <div id="drop">
+  將模型或 ZIP 拖曳至此處
+  <br>GLB / GLTF / OBJ / STL / PLY / FBX / DAE / 3MF
+ </div>
 
-    <div class="info">
-        模型：<span id="name">無</span><br>
-        頂點：<span id="vertices">0</span><br>
-        三角面：<span id="faces">0</span><br>
-        材質：<span id="materials">0</span><br>
-        渲染呼叫：<span id="calls">0</span><br>
-        GPU 幾何：<span id="memory">0</span>
-    </div>
+ <div class="info">
+  檔案：<span id="name">無</span><br>
+  格式：<span id="format">-</span><br>
+  頂點：<span id="vertices">0</span><br>
+  三角面：<span id="faces">0</span><br>
+  Mesh：<span id="meshes">0</span><br>
+  材質：<span id="materials">0</span><br>
+  Draw Calls：<span id="calls">0</span><br>
+  GPU 幾何：<span id="memory">0</span>
+ </div>
 
-    <div id="status">等待載入...</div>
+ <div id="progress"><div id="bar"></div></div>
+ <div id="status">等待載入...</div>
 </div>
 
 <div id="help">
-    左鍵：旋轉<br>
-    右鍵：平移<br>
-    滾輪：縮放<br>
-    WASD：移動<br>
-    Q / E：上下移動
+ 左鍵拖曳：旋轉<br>
+ 右鍵拖曳：平移<br>
+ 滾輪：縮放<br>
+ WASD：移動<br>
+ Q / E：上下移動
 </div>
 
 <div id="fps">FPS: <span id="fpsValue">0</span></div>
@@ -137,645 +118,935 @@ input{display:none}
 
 import * as THREE from 'three';
 
-import {OBJLoader}
+import { OrbitControls }
+from 'three/addons/controls/OrbitControls.js';
+
+import { OBJLoader }
 from 'three/addons/loaders/OBJLoader.js';
 
-import {MTLLoader}
+import { MTLLoader }
 from 'three/addons/loaders/MTLLoader.js';
 
-import {OrbitControls}
-from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader }
+from 'three/addons/loaders/GLTFLoader.js';
+
+import { STLLoader }
+from 'three/addons/loaders/STLLoader.js';
+
+import { PLYLoader }
+from 'three/addons/loaders/PLYLoader.js';
+
+import { FBXLoader }
+from 'three/addons/loaders/FBXLoader.js';
+
+import { ColladaLoader }
+from 'three/addons/loaders/ColladaLoader.js';
+
+import { ThreeMFLoader }
+from 'three/addons/loaders/3MFLoader.js';
 
 import JSZip from
 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
 
-// ====================================
-// 1. 場景初始化
-// ====================================
+// ==========================================
+// 1. 基本設定
+// ==========================================
+
+const $ = id => document.getElementById(id);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x101722);
 
 const camera = new THREE.PerspectiveCamera(
-    60,
-    innerWidth / innerHeight,
-    0.01,
-    100000
+ 60,innerWidth/innerHeight,0.01,1000000
 );
 
 camera.position.set(10,10,10);
 
 const renderer = new THREE.WebGLRenderer({
-    antialias:false,
-    powerPreference:'low-power',
-    alpha:false
+ antialias:false,
+ alpha:false,
+ powerPreference:'low-power',
+ stencil:false,
+ depth:true
 });
 
-renderer.setPixelRatio(
-    Math.min(devicePixelRatio,1)
-);
-
+renderer.setPixelRatio(1);
 renderer.setSize(innerWidth,innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = false;
 
 document.body.appendChild(renderer.domElement);
 
-// ====================================
-// 2. 控制器
-// ====================================
+// ==========================================
+// 2. 相機控制
+// ==========================================
 
 const controls = new OrbitControls(
-    camera,
-    renderer.domElement
+ camera,renderer.domElement
 );
 
 controls.enableDamping = true;
-controls.dampingFactor = 0.12;
-controls.enablePan = true;
+controls.dampingFactor = 0.1;
 controls.screenSpacePanning = true;
 controls.zoomSpeed = 1;
-controls.panSpeed = 0.8;
 
-// ====================================
-// 3. 光源
-// ====================================
+// ==========================================
+// 3. 光源與輔助物件
+// ==========================================
 
-scene.add(
-    new THREE.AmbientLight(0xffffff,2)
-);
+scene.add(new THREE.AmbientLight(0xffffff,1.5));
 
-const light = new THREE.DirectionalLight(
-    0xffffff,1.5
-);
-
+const light = new THREE.DirectionalLight(0xffffff,1.2);
 light.position.set(10,20,10);
 scene.add(light);
 
-// ====================================
-// 4. 輔助物件
-// ====================================
-
 const grid = new THREE.GridHelper(
-    100,50,0x45617c,0x263b50
+ 100,50,0x45617c,0x263b50
 );
 
-scene.add(grid);
-
 const axes = new THREE.AxesHelper(5);
-scene.add(axes);
 
-// ====================================
-// 5. 模型管理
-// ====================================
+scene.add(grid,axes);
 
-let model = null;
-let zipURLs = [];
+// ==========================================
+// 4. 模型與資源管理
+// ==========================================
+
+let currentModel = null;
+let currentZipURLs = [];
+let currentFiles = new Map();
 let modelSize = 10;
+let loadingToken = 0;
 
-const fileInput = document.getElementById('file');
+const supported = [
+ 'glb','gltf','obj','stl','ply','fbx','dae','3mf'
+];
 
-function status(message){
-    document.getElementById('status').textContent =
-        message;
+function setStatus(text){
+ $('status').textContent = text;
 }
 
-function normalizePath(path){
-    let p = String(path).replace(/\\/g,'/');
-
-    try{
-        p = decodeURIComponent(p);
-    }catch{}
-
-    const parts = [];
-
-    for(const part of p.split('/')){
-        if(!part || part === '.') continue;
-
-        if(part === '..'){
-            parts.pop();
-        }else{
-            parts.push(part);
-        }
-    }
-
-    return parts.join('/');
+function setProgress(value){
+ $('bar').style.width =
+ Math.max(0,Math.min(100,value))+'%';
 }
 
-function getDirectory(path){
-    const i = path.lastIndexOf('/');
-    return i < 0 ? '' : path.slice(0,i+1);
+function ext(name){
+ return name.split('.').pop().toLowerCase();
 }
 
-function disposeModel(obj){
-    obj.traverse(child=>{
-        if(!child.isMesh) return;
+function norm(path){
+ let parts = [];
 
-        child.geometry.dispose();
+ try{
+  path = decodeURIComponent(path);
+ }catch{}
 
-        const materials = Array.isArray(child.material)
-            ? child.material
-            : [child.material];
+ for(const p of path.replace(/\\/g,'/').split('/')){
+  if(!p || p==='.')continue;
+  if(p==='..')parts.pop();
+  else parts.push(p);
+ }
 
-        for(const material of materials){
-            if(!material) continue;
+ return parts.join('/');
+}
 
-            // 材質可能持有貼圖
-            for(const key of Object.keys(material)){
-                const value = material[key];
+function releaseURLs(){
+ for(const url of currentZipURLs){
+  URL.revokeObjectURL(url);
+ }
+ currentZipURLs = [];
+ currentFiles.clear();
+}
 
-                if(value && value.isTexture){
-                    value.dispose();
-                }
-            }
+function disposeObject(object){
+ object.traverse(child=>{
+  if(!child.isMesh)return;
 
-            material.dispose();
-        }
-    });
+  child.geometry?.dispose();
+
+  const mats = Array.isArray(child.material)
+   ? child.material
+   : [child.material];
+
+  for(const mat of mats){
+   if(!mat)continue;
+
+   for(const key of Object.keys(mat)){
+    const value = mat[key];
+    if(value?.isTexture)value.dispose();
+   }
+
+   mat.dispose();
+  }
+ });
 }
 
 function clearModel(){
-    if(model){
-        scene.remove(model);
-        disposeModel(model);
-        model = null;
-    }
-
-    for(const url of zipURLs){
-        URL.revokeObjectURL(url);
-    }
-
-    zipURLs = [];
+ if(currentModel){
+  scene.remove(currentModel);
+  disposeObject(currentModel);
+  currentModel = null;
+ }
+ releaseURLs();
 }
 
-// ====================================
-// 6. ZIP 載入
-// ====================================
+// ==========================================
+// 5. ZIP 虛擬資源管理
+// ==========================================
 
-async function loadZIP(file){
+// 只解壓模型及其直接引用的資源。
+// 不會把 ZIP 內所有檔案都轉成 Blob。
 
-    if(!file || !file.name.toLowerCase().endsWith('.zip')){
-        status('請選擇 ZIP 檔案');
-        return;
-    }
+let zipEntries = new Map();
+let zipBase = '';
 
-    status('正在讀取 ZIP...');
-    fileInput.disabled = true;
+function zipResolve(path,base=''){
+ const clean = norm(base + path);
 
-    try{
+ if(zipEntries.has(clean))return clean;
 
-        const zip = await JSZip.loadAsync(file);
+ const basename = clean.split('/').pop();
 
-        const entries = Object.values(zip.files)
-            .filter(f => !f.dir);
+ for(const key of zipEntries.keys()){
+  if(key.split('/').pop()===basename)return key;
+ }
 
-        // 尋找 OBJ
-        const objFiles = entries.filter(
-            f => /\.obj$/i.test(f.name)
-        );
-
-        if(objFiles.length === 0){
-            throw new Error('ZIP 中找不到 OBJ');
-        }
-
-        // 優先找 ZIP 根目錄的 OBJ
-        objFiles.sort((a,b)=>{
-            const depthA = a.name.split('/').length;
-            const depthB = b.name.split('/').length;
-            return depthA-depthB;
-        });
-
-        const objFile = objFiles[0];
-        const objPath = normalizePath(objFile.name);
-        const objDir = getDirectory(objPath);
-
-        status('正在解析 OBJ...');
-
-        const objText = await objFile.async('text');
-
-        // 讀取 OBJ 的 mtllib 宣告
-        const mtllibMatch = objText.match(
-            /^\s*mtllib\s+(.+)$/im
-        );
-
-        let mtlFile = null;
-
-        if(mtllibMatch){
-
-            const reference = mtllibMatch[1]
-                .trim()
-                .replace(/^["']|["']$/g,'');
-
-            const expected = normalizePath(
-                objDir + reference
-            );
-
-            mtlFile = entries.find(
-                f => normalizePath(f.name) === expected
-            );
-
-            // 找不到時嘗試以檔名搜尋
-            if(!mtlFile){
-                const basename = reference.split('/').pop();
-
-                mtlFile = entries.find(
-                    f => f.name.split('/').pop() === basename
-                );
-            }
-        }
-
-        // 若 OBJ 沒有指定，尋找 ZIP 中的 MTL
-        if(!mtlFile){
-            const mtlFiles = entries.filter(
-                f => /\.mtl$/i.test(f.name)
-            );
-
-            mtlFile = mtlFiles.find(
-                f => getDirectory(normalizePath(f.name)) === objDir
-            ) || mtlFiles[0];
-        }
-
-        if(!mtlFile){
-            throw new Error('找不到配對的 MTL 檔案');
-        }
-
-        const mtlPath = normalizePath(mtlFile.name);
-        const mtlDir = getDirectory(mtlPath);
-
-        status('正在載入材質與貼圖...');
-
-        const mtlText = await mtlFile.async('text');
-
-        // ====================================
-        // 7. 貼圖資源映射
-        // ====================================
-
-        const textureExtensions =
-            /\.(png|jpe?g|webp|gif|bmp|tga)$/i;
-
-        const textureEntries = entries.filter(
-            f => textureExtensions.test(f.name)
-        );
-
-        const textureMap = new Map();
-
-        // 只解壓縮圖片，其他 ZIP 內容不轉換
-        await Promise.all(
-            textureEntries.map(async entry=>{
-
-                const blob = await entry.async('blob');
-
-                const url = URL.createObjectURL(blob);
-
-                zipURLs.push(url);
-
-                textureMap.set(
-                    normalizePath(entry.name),
-                    url
-                );
-
-            })
-        );
-
-        // Three.js 資源管理器
-        const manager = new THREE.LoadingManager();
-
-        manager.setURLModifier(url=>{
-
-            let path = url;
-
-            // 處理絕對 URL
-            try{
-                const parsed = new URL(url,location.href);
-
-                if(parsed.origin === location.origin){
-                    path = parsed.pathname;
-                }
-            }catch{}
-
-            path = normalizePath(path);
-
-            const resolved = textureMap.get(path);
-
-            if(resolved) return resolved;
-
-            // 再嘗試忽略目錄，匹配同名圖片
-            const basename = path.split('/').pop();
-
-            for(const [key,value] of textureMap){
-                if(key.split('/').pop() === basename){
-                    return value;
-                }
-            }
-
-            console.warn('找不到貼圖:',url);
-
-            return url;
-        });
-
-        // ====================================
-        // 8. MTL 解析
-        // ====================================
-
-        const mtlLoader = new MTLLoader(manager);
-
-        const materials = mtlLoader.parse(
-            mtlText,
-            mtlDir
-        );
-
-        materials.preload();
-
-        // ====================================
-        // 9. OBJ 解析
-        // ====================================
-
-        const objLoader = new OBJLoader(manager);
-
-        objLoader.setMaterials(materials);
-
-        const object = objLoader.parse(objText);
-
-        // 計算統計資料
-        let vertexCount = 0;
-        let faceCount = 0;
-        const usedMaterials = new Set();
-
-        object.traverse(child=>{
-
-            if(!child.isMesh) return;
-
-            const geo = child.geometry;
-
-            if(!geo.attributes.normal){
-                geo.computeVertexNormals();
-            }
-
-            vertexCount += geo.attributes.position.count;
-
-            faceCount += geo.index
-                ? geo.index.count/3
-                : geo.attributes.position.count/3;
-
-            if(Array.isArray(child.material)){
-                child.material.forEach(m=>usedMaterials.add(m));
-            }else{
-                usedMaterials.add(child.material);
-            }
-
-            // 關閉陰影
-            child.castShadow = false;
-            child.receiveShadow = false;
-
-        });
-
-        // ====================================
-        // 10. 置中與相機
-        // ====================================
-
-        clearModel();
-
-        model = object;
-
-        const box = new THREE.Box3().setFromObject(model);
-
-        const center = box.getCenter(new THREE.Vector3());
-
-        model.position.sub(center);
-
-        scene.add(model);
-
-        const size = box.getSize(new THREE.Vector3());
-
-        modelSize = Math.max(
-            size.x,size.y,size.z,0.01
-        );
-
-        const distance = modelSize * 1.8;
-
-        camera.position.set(
-            distance,
-            distance * 0.7,
-            distance
-        );
-
-        camera.near = Math.max(modelSize/10000,0.001);
-        camera.far = Math.max(modelSize*100,1000);
-
-        camera.updateProjectionMatrix();
-
-        controls.target.set(0,0,0);
-
-        controls.minDistance = Math.max(
-            modelSize*0.001,0.01
-        );
-
-        controls.maxDistance = Math.max(
-            modelSize*100,100
-        );
-
-        grid.position.y = -size.y/2;
-        grid.scale.setScalar(
-            Math.max(modelSize/100,0.01)
-        );
-
-        axes.scale.setScalar(
-            Math.max(modelSize/5,0.01)
-        );
-
-        controls.update();
-
-        // ====================================
-        // 11. UI 更新
-        // ====================================
-
-        document.getElementById('name').textContent =
-            objFile.name.split('/').pop();
-
-        document.getElementById('vertices').textContent =
-            Math.round(vertexCount).toLocaleString();
-
-        document.getElementById('faces').textContent =
-            Math.round(faceCount).toLocaleString();
-
-        document.getElementById('materials').textContent =
-            usedMaterials.size;
-
-        status(
-            `完成！OBJ + MTL，找到 ${textureMap.size} 張貼圖`
-        );
-
-        scheduleRender();
-
-    }catch(error){
-
-        console.error(error);
-
-        status('載入失敗：'+error.message);
-
-    }finally{
-
-        fileInput.disabled = false;
-
-    }
+ return null;
 }
 
-// ====================================
-// 12. 檔案選擇與拖放
-// ====================================
+async function makeZipURL(path){
+ if(currentFiles.has(path))return currentFiles.get(path);
 
-fileInput.addEventListener('change',e=>{
-    loadZIP(e.target.files[0]);
-    e.target.value = '';
+ const entry = zipEntries.get(path);
+ if(!entry)return null;
+
+ const blob = await entry.async('blob');
+ const url = URL.createObjectURL(blob);
+
+ currentZipURLs.push(url);
+ currentFiles.set(path,url);
+
+ return url;
+}
+
+function makeManager(){
+ const manager = new THREE.LoadingManager();
+
+ manager.setURLModifier(url=>{
+  let path = url;
+
+  if(path.startsWith('zip://')){
+   path = path.slice(6);
+  }else{
+   try{
+    path = new URL(path,location.href).pathname;
+   }catch{}
+  }
+
+  path = norm(path);
+
+  const direct = currentFiles.get(path);
+  if(direct)return direct;
+
+  const basename = path.split('/').pop();
+
+  for(const [key,value] of currentFiles){
+   if(key.split('/').pop()===basename)return value;
+  }
+
+  return url;
+ });
+
+ return manager;
+}
+
+// ==========================================
+// 6. ZIP 資源預載
+// ==========================================
+
+async function prepareZip(file,token){
+
+ const zip = await JSZip.loadAsync(file);
+
+ if(token!==loadingToken)throw new Error('已取消載入');
+
+ zipEntries = new Map();
+
+ for(const [name,entry] of Object.entries(zip.files)){
+  if(!entry.dir){
+   zipEntries.set(norm(name),entry);
+  }
+ }
+
+ const candidates = [...zipEntries.keys()]
+  .filter(name=>supported.includes(ext(name)));
+
+ if(!candidates.length){
+  throw new Error('ZIP 中找不到支援的模型');
+ }
+
+ // 優先順序：GLB > GLTF > OBJ > FBX > DAE > 3MF > PLY > STL
+ const priority = [
+  'glb','gltf','obj','fbx','dae','3mf','ply','stl'
+ ];
+
+ candidates.sort((a,b)=>{
+  const pa = priority.indexOf(ext(a));
+  const pb = priority.indexOf(ext(b));
+
+  if(pa!==pb)return pa-pb;
+
+  return a.split('/').length-b.split('/').length;
+ });
+
+ const modelPath = candidates[0];
+ const modelExt = ext(modelPath);
+
+ // 取得模型內容
+ const modelEntry = zipEntries.get(modelPath);
+
+ // GLB / STL / PLY / FBX / 3MF 使用二進位資料
+ let modelData;
+
+ if(modelExt==='glb' ||
+    modelExt==='stl' ||
+    modelExt==='ply' ||
+    modelExt==='fbx' ||
+    modelExt==='3mf'){
+
+  modelData = await modelEntry.async('arraybuffer');
+
+ }else{
+
+  modelData = await modelEntry.async('text');
+
+ }
+
+ if(token!==loadingToken)throw new Error('已取消載入');
+
+ // 只預載真正需要的外部資源
+ const refs = new Set();
+
+ if(modelExt==='gltf'){
+
+  const json = JSON.parse(modelData);
+
+  for(const item of [...(json.buffers||[]),...(json.images||[])]){
+   if(item.uri && !item.uri.startsWith('data:')){
+    refs.add(item.uri);
+   }
+  }
+
+ }else if(modelExt==='obj'){
+
+  const match = modelData.match(/^\s*mtllib\s+(.+)$/im);
+
+  if(match){
+   const mtlPath = zipResolve(
+    match[1].trim().replace(/^["']|["']$/g,''),
+    modelPath.slice(0,modelPath.lastIndexOf('/')+1)
+   );
+
+   if(mtlPath){
+
+    const mtlText = await zipEntries.get(mtlPath).async('text');
+
+    for(const line of mtlText.split(/\r?\n/)){
+     const m = line.match(
+      /^\s*(?:map_\w+|bump|disp|decal)\s+(.+)$/i
+     );
+
+     if(m){
+      refs.add(
+       mtlPath.slice(0,mtlPath.lastIndexOf('/')+1)+
+       m[1].trim().split(/\s+/).pop()
+      );
+     }
+    }
+
+    refs.add(mtlPath);
+   }
+  }
+
+ }else if(modelExt==='dae'){
+
+  const matches = modelData.matchAll(
+   /<init_from>(.*?)<\/init_from>/gi
+  );
+
+  for(const m of matches)refs.add(m[1].trim());
+
+ }else if(modelExt==='fbx'){
+
+  const matches = modelData.matchAll(
+   /(?:RelativeFilename|FileName)\s*:\s*"([^"]+)"/gi
+  );
+
+  for(const m of matches)refs.add(m[1]);
+
+ }
+
+ const base = modelPath.includes('/')
+  ? modelPath.slice(0,modelPath.lastIndexOf('/')+1)
+  : '';
+
+ // 預載主模型和相關依賴
+ const mainURL = await makeZipURL(modelPath);
+
+ for(const ref of refs){
+
+  const path = zipResolve(ref,base);
+
+  if(path)await makeZipURL(path);
+
+ }
+
+ let mtlPath = null;
+
+ if(modelExt==='obj'){
+  const match = modelData.match(/^\s*mtllib\s+(.+)$/im);
+
+  if(match){
+   mtlPath = zipResolve(
+    match[1].trim().replace(/^["']|["']$/g,''),
+    base
+   );
+  }
+ }
+
+ return {
+  modelPath,modelExt,modelData,mainURL,mtlPath
+ };
+}
+
+// ==========================================
+// 7. 通用模型載入器
+// ==========================================
+
+async function parseModel(
+ name,format,data,manager,mtlText=null
+){
+
+ let object;
+
+ switch(format){
+
+  case 'glb':
+  case 'gltf':{
+
+   const loader = new GLTFLoader(manager);
+
+   const buffer = format==='glb'
+    ? data
+    : new TextEncoder().encode(data).buffer;
+
+   const gltf = await loader.parseAsync(
+    buffer,
+    ''
+   );
+
+   object = gltf.scene;
+
+   // 若有多個場景，使用第一個主場景
+   if(!object)throw new Error('GLTF 沒有可顯示場景');
+
+   break;
+  }
+
+  case 'obj':{
+
+   const loader = new OBJLoader(manager);
+
+   if(mtlText){
+
+    const mtlLoader = new MTLLoader(manager);
+
+    const materials = mtlLoader.parse(
+     mtlText,
+     ''
+    );
+
+    materials.preload();
+    loader.setMaterials(materials);
+   }
+
+   object = loader.parse(data);
+   break;
+  }
+
+  case 'stl':{
+
+   const loader = new STLLoader(manager);
+   const geometry = loader.parse(data);
+
+   geometry.computeVertexNormals();
+
+   const material = new THREE.MeshStandardMaterial({
+    color:0xb9cbdc,
+    roughness:0.8
+   });
+
+   object = new THREE.Mesh(geometry,material);
+   break;
+  }
+
+  case 'ply':{
+
+   const loader = new PLYLoader(manager);
+   const geometry = loader.parse(data);
+
+   if(!geometry.attributes.normal){
+    geometry.computeVertexNormals();
+   }
+
+   const material = new THREE.MeshStandardMaterial({
+    color:0xb9cbdc,
+    vertexColors:!!geometry.attributes.color,
+    roughness:0.85
+   });
+
+   object = new THREE.Mesh(geometry,material);
+   break;
+  }
+
+  case 'fbx':{
+
+   const loader = new FBXLoader(manager);
+   object = loader.parse(data,'');
+   break;
+  }
+
+  case 'dae':{
+
+   const loader = new ColladaLoader(manager);
+   const result = loader.parse(data,'');
+   object = result.scene;
+   break;
+  }
+
+  case '3mf':{
+
+   const loader = new ThreeMFLoader(manager);
+   object = loader.parse(data);
+   break;
+  }
+
+  default:
+   throw new Error('不支援的格式：'+format);
+ }
+
+ return object;
+}
+
+// ==========================================
+// 8. ZIP 載入入口
+// ==========================================
+
+async function loadZIP(file,token){
+
+ setStatus('正在讀取 ZIP...');
+ setProgress(5);
+
+ const result = await prepareZip(file,token);
+
+ if(token!==loadingToken)return;
+
+ setStatus('正在解析 '+result.modelExt.toUpperCase());
+ setProgress(55);
+
+ const manager = makeManager();
+
+ let mtlText = null;
+
+ if(result.mtlPath){
+  mtlText = await zipEntries
+   .get(result.mtlPath)
+   .async('text');
+ }
+
+ const object = await parseModel(
+  result.modelPath,
+  result.modelExt,
+  result.modelData,
+  manager,
+  mtlText
+ );
+
+ if(token!==loadingToken){
+  disposeObject(object);
+  return;
+ }
+
+ installModel(object,file.name,result.modelExt);
+
+ setProgress(100);
+
+}
+
+// ==========================================
+// 9. 單檔載入
+// ==========================================
+
+async function loadSingle(file,token){
+
+ const format = ext(file.name);
+
+ if(!supported.includes(format)){
+  throw new Error('不支援的格式');
+ }
+
+ setStatus('正在讀取 '+format.toUpperCase());
+ setProgress(15);
+
+ let data;
+
+ if(['glb','stl','ply','fbx','3mf'].includes(format)){
+  data = await file.arrayBuffer();
+ }else{
+  data = await file.text();
+ }
+
+ if(token!==loadingToken)return;
+
+ setStatus('正在解析模型...');
+ setProgress(55);
+
+ const manager = makeManager();
+
+ const object = await parseModel(
+  file.name,
+  format,
+  data,
+  manager
+ );
+
+ if(token!==loadingToken){
+  disposeObject(object);
+  return;
+ }
+
+ installModel(object,file.name,format);
+
+ setProgress(100);
+
+}
+
+// ==========================================
+// 10. 模型安裝
+// ==========================================
+
+function installModel(object,name,format){
+
+ clearModel();
+
+ currentModel = object;
+
+ let vertices = 0;
+ let faces = 0;
+ let meshes = 0;
+
+ const materials = new Set();
+
+ object.traverse(child=>{
+
+  if(!child.isMesh)return;
+
+  meshes++;
+
+  const geo = child.geometry;
+
+  if(!geo.attributes.normal){
+   geo.computeVertexNormals();
+  }
+
+  vertices += geo.attributes.position.count;
+
+  faces += geo.index
+   ? geo.index.count/3
+   : geo.attributes.position.count/3;
+
+  const mats = Array.isArray(child.material)
+   ? child.material
+   : [child.material];
+
+  mats.forEach(m=>materials.add(m));
+
+  child.castShadow = false;
+  child.receiveShadow = false;
+
+  // 保留 Three.js 預設視錐剔除
+  child.frustumCulled = true;
+
+ });
+
+ // 置中
+ const box = new THREE.Box3().setFromObject(object);
+ const center = box.getCenter(new THREE.Vector3());
+
+ object.position.sub(center);
+
+ const size = box.getSize(new THREE.Vector3());
+
+ modelSize = Math.max(
+  size.x,size.y,size.z,0.01
+ );
+
+ scene.add(object);
+
+ // 攝影機
+ const distance = modelSize*1.8;
+
+ camera.position.set(
+  distance,distance*.7,distance
+ );
+
+ camera.near = Math.max(modelSize/10000,.001);
+ camera.far = Math.max(modelSize*100,1000);
+
+ camera.updateProjectionMatrix();
+
+ controls.target.set(0,0,0);
+
+ controls.minDistance = Math.max(
+  modelSize*.001,.01
+ );
+
+ controls.maxDistance = Math.max(
+  modelSize*100,100
+ );
+
+ grid.position.y = -size.y/2;
+
+ const gridSize = Math.max(
+  modelSize*2,10
+ );
+
+ grid.scale.setScalar(gridSize/100);
+
+ axes.scale.setScalar(
+  Math.max(modelSize/5,.01)
+ );
+
+ controls.update();
+
+ $('name').textContent = name;
+ $('format').textContent = format.toUpperCase();
+
+ $('vertices').textContent =
+  Math.round(vertices).toLocaleString();
+
+ $('faces').textContent =
+  Math.round(faces).toLocaleString();
+
+ $('meshes').textContent = meshes;
+ $('materials').textContent = materials.size;
+
+ setStatus('載入完成');
+ scheduleRender();
+
+}
+
+// ==========================================
+// 11. 載入管理
+// ==========================================
+
+async function loadFile(file){
+
+ if(!file)return;
+
+ const token = ++loadingToken;
+
+ setProgress(0);
+
+ try{
+
+  // 先釋放舊模型，降低載入期間的記憶體峰值
+  clearModel();
+
+  if(ext(file.name)==='zip'){
+   await loadZIP(file,token);
+  }else{
+   await loadSingle(file,token);
+  }
+
+ }catch(error){
+
+  console.error(error);
+
+  if(token===loadingToken){
+   setStatus('錯誤：'+error.message);
+   setProgress(0);
+  }
+
+ }finally{
+
+  if(token===loadingToken){
+   $('file').disabled=false;
+  }
+
+ }
+
+}
+
+// ==========================================
+// 12. 檔案操作
+// ==========================================
+
+$('file').addEventListener('change',e=>{
+
+ const file = e.target.files[0];
+
+ $('file').disabled=true;
+
+ loadFile(file);
+
+ e.target.value='';
+
 });
 
-const drop = document.getElementById('drop');
+const drop = $('drop');
 
 drop.addEventListener('dragover',e=>{
-    e.preventDefault();
-    drop.classList.add('active');
+ e.preventDefault();
+ drop.classList.add('active');
 });
 
 drop.addEventListener('dragleave',()=>{
-    drop.classList.remove('active');
+ drop.classList.remove('active');
 });
 
 drop.addEventListener('drop',e=>{
-    e.preventDefault();
-    drop.classList.remove('active');
 
-    loadZIP(e.dataTransfer.files[0]);
+ e.preventDefault();
+
+ drop.classList.remove('active');
+
+ loadFile(e.dataTransfer.files[0]);
+
 });
 
 window.addEventListener('dragover',e=>e.preventDefault());
 window.addEventListener('drop',e=>e.preventDefault());
 
-// ====================================
-// 13. WASD 移動
-// ====================================
+// ==========================================
+// 13. 鍵盤移動
+// ==========================================
 
 const keys = new Set();
 
 window.addEventListener('keydown',e=>{
 
-    if(['INPUT','TEXTAREA'].includes(
-        document.activeElement.tagName
-    )) return;
+ if(['INPUT','TEXTAREA'].includes(
+  document.activeElement.tagName
+ ))return;
 
-    const key = e.key.toLowerCase();
+ const key=e.key.toLowerCase();
 
-    if('wasdqe'.includes(key)){
-        keys.add(key);
-        e.preventDefault();
-        scheduleRender();
-    }
+ if('wasdqe'.includes(key)){
+  keys.add(key);
+  e.preventDefault();
+  scheduleRender();
+ }
 
 });
 
 window.addEventListener('keyup',e=>{
-    keys.delete(e.key.toLowerCase());
-    scheduleRender();
+ keys.delete(e.key.toLowerCase());
+ scheduleRender();
 });
 
 window.addEventListener('blur',()=>{
-    keys.clear();
+ keys.clear();
 });
 
 function moveCamera(delta){
 
-    if(!keys.size) return;
+ if(!keys.size)return;
 
-    const speed = Math.max(
-        camera.position.distanceTo(controls.target)*0.7,
-        0.05
-    )*delta;
+ const speed=Math.max(
+  camera.position.distanceTo(controls.target)*.7,.05
+ )*delta;
 
-    const forward = new THREE.Vector3()
-        .subVectors(controls.target,camera.position);
+ const forward=new THREE.Vector3()
+  .subVectors(controls.target,camera.position);
 
-    forward.y = 0;
-    forward.normalize();
+ forward.y=0;
+ forward.normalize();
 
-    const right = new THREE.Vector3()
-        .crossVectors(forward,camera.up)
-        .normalize();
+ const right=new THREE.Vector3()
+  .crossVectors(forward,camera.up).normalize();
 
-    const movement = new THREE.Vector3();
+ const movement=new THREE.Vector3();
 
-    if(keys.has('w')) movement.add(forward);
-    if(keys.has('s')) movement.sub(forward);
-    if(keys.has('d')) movement.add(right);
-    if(keys.has('a')) movement.sub(right);
-    if(keys.has('e')) movement.y += 1;
-    if(keys.has('q')) movement.y -= 1;
+ if(keys.has('w'))movement.add(forward);
+ if(keys.has('s'))movement.sub(forward);
+ if(keys.has('d'))movement.add(right);
+ if(keys.has('a'))movement.sub(right);
+ if(keys.has('e'))movement.y+=1;
+ if(keys.has('q'))movement.y-=1;
 
-    if(movement.lengthSq() > 0){
+ if(movement.lengthSq()){
+  movement.normalize().multiplyScalar(speed);
+  camera.position.add(movement);
+  controls.target.add(movement);
+ }
 
-        movement.normalize().multiplyScalar(speed);
-
-        camera.position.add(movement);
-        controls.target.add(movement);
-
-    }
 }
 
-// ====================================
-// 14. 視角控制
-// ====================================
+// ==========================================
+// 14. 按鈕
+// ==========================================
 
-document.getElementById('reset').onclick = ()=>{
+$('reset').onclick=()=>{
 
-    if(!model) return;
+ if(!currentModel)return;
 
-    const distance = modelSize*1.8;
+ const d=modelSize*1.8;
 
-    camera.position.set(
-        distance,
-        distance*0.7,
-        distance
-    );
+ camera.position.set(d,d*.7,d);
+ controls.target.set(0,0,0);
 
-    controls.target.set(0,0,0);
-
-    controls.update();
-
-    scheduleRender();
-};
-
-document.getElementById('gridBtn').onclick = ()=>{
-    grid.visible = !grid.visible;
-    scheduleRender();
-};
-
-document.getElementById('axisBtn').onclick = ()=>{
-    axes.visible = !axes.visible;
-    scheduleRender();
-};
-
-document.getElementById('fullBtn').onclick = ()=>{
-
-    if(!document.fullscreenElement){
-        document.documentElement.requestFullscreen();
-    }else{
-        document.exitFullscreen();
-    }
+ controls.update();
+ scheduleRender();
 
 };
 
-// ====================================
-// 15. 輕量級渲染系統
-// ====================================
+$('gridBtn').onclick=()=>{
+ grid.visible=!grid.visible;
+ scheduleRender();
+};
 
-let rafId = null;
-let lastTime = 0;
-let fpsFrames = 0;
-let fpsStart = performance.now();
+$('axisBtn').onclick=()=>{
+ axes.visible=!axes.visible;
+ scheduleRender();
+};
+
+$('fullBtn').onclick=()=>{
+
+ if(!document.fullscreenElement){
+  document.documentElement.requestFullscreen();
+ }else{
+  document.exitFullscreen();
+ }
+
+};
+
+// ==========================================
+// 15. 按需渲染
+// ==========================================
+
+let rafId=null;
+let lastTime=0;
+let fpsFrames=0;
+let fpsStart=performance.now();
 
 function scheduleRender(){
 
-    if(rafId === null){
-        rafId = requestAnimationFrame(render);
-    }
+ if(rafId===null){
+  rafId=requestAnimationFrame(render);
+ }
 
 }
 
@@ -783,61 +1054,54 @@ controls.addEventListener('change',scheduleRender);
 
 function render(now){
 
-    rafId = null;
+ rafId=null;
 
-    const delta = lastTime
-        ? Math.min((now-lastTime)/1000,0.05)
-        : 0.016;
+ const delta=lastTime
+  ?Math.min((now-lastTime)/1000,.05)
+  :.016;
 
-    lastTime = now;
+ lastTime=now;
 
-    // 鍵盤移動
-    moveCamera(delta);
+ moveCamera(delta);
 
-    // 阻尼更新
-    const moving = controls.update();
+ const moving=controls.update();
 
-    // 渲染
-    renderer.render(scene,camera);
+ renderer.render(scene,camera);
 
-    fpsFrames++;
+ fpsFrames++;
 
-    if(now-fpsStart >= 1000){
+ if(now-fpsStart>=1000){
 
-        document.getElementById('fpsValue').textContent =
-            fpsFrames;
+  $('fpsValue').textContent=fpsFrames;
 
-        document.getElementById('calls').textContent =
-            renderer.info.render.calls;
+  $('calls').textContent=renderer.info.render.calls;
 
-        document.getElementById('memory').textContent =
-            renderer.info.memory.geometries;
+  $('memory').textContent=
+   renderer.info.memory.geometries;
 
-        fpsFrames = 0;
-        fpsStart = now;
+  fpsFrames=0;
+  fpsStart=now;
 
-    }
+ }
 
-    // 只有仍在移動時才繼續排程
-    if(moving || keys.size > 0){
-        scheduleRender();
-    }
+ if(moving||keys.size>0){
+  scheduleRender();
+ }
 
 }
 
-// ====================================
-// 16. 視窗大小
-// ====================================
+// ==========================================
+// 16. 視窗調整
+// ==========================================
 
 window.addEventListener('resize',()=>{
 
-    camera.aspect = innerWidth/innerHeight;
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
 
-    camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
 
-    renderer.setSize(innerWidth,innerHeight);
-
-    scheduleRender();
+ scheduleRender();
 
 });
 
