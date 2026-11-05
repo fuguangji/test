@@ -1,2409 +1,848 @@
+
 <!DOCTYPE html>
-<html lang="zh-TW" class="scroll-smooth">
-
+<html lang="zh-TW">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>2027 冬季 UHC 錦標賽 | 立即報名</title>
-
-    <link rel="icon" type="image/png" href="../../assets/logo.jpg">
-    <link rel="shortcut icon" href="../../assets/logo.jpg">
-
-    <!-- Tailwind -->
-    <script src="https://cdn.tailwindcss.com"></script>
-
-    <!-- Lucide -->
-    <script src="https://unpkg.com/lucide@latest"></script>
-
-    <!-- Supabase -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-
-    <!-- Fonts -->
-    <link
-        href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700;900&family=Syncopate:wght@700&display=swap"
-        rel="stylesheet"
-    >
-
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['"Noto Sans TC"', 'sans-serif'],
-                        display: ['"Syncopate"', 'sans-serif']
-                    },
-
-                    colors: {
-                        polar: {
-                            50: '#f0f7ff',
-                            100: '#e0effe',
-                            200: '#bae0fd',
-                            300: '#7cc8fc',
-                            400: '#38bdf8',
-                            500: '#0ea5e9',
-                            600: '#0284c7',
-                            700: '#0369a1',
-                            800: '#075985',
-                            900: '#0c4a6e',
-                            950: '#082f49'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
-
-    <style>
-
-        /* =========================================================
-           基本
-        ========================================================= */
-
-        :root {
-            --polar-dark: #082f49;
-            --polar-main: #0ea5e9;
-            --polar-light: #e0effe;
-
-            --glass:
-                rgba(255, 255, 255, 0.74);
-
-            --border:
-                rgba(255, 255, 255, 0.65);
-
-            --shadow:
-                0 25px 80px -20px rgba(14, 165, 233, 0.28);
-
-            --transition:
-                cubic-bezier(.77, 0, .175, 1);
-        }
-
-        * {
-            box-sizing: border-box;
-        }
-
-        html,
-        body {
-            min-height: 100%;
-        }
-
-        body {
-            margin: 0;
-            background:
-                radial-gradient(
-                    circle at 20% 10%,
-                    rgba(56, 189, 248, .20),
-                    transparent 32%
-                ),
-                radial-gradient(
-                    circle at 85% 85%,
-                    rgba(14, 165, 233, .14),
-                    transparent 35%
-                ),
-                #f0f7ff;
-
-            color: var(--polar-dark);
-            font-family: 'Noto Sans TC', sans-serif;
-            overflow-x: hidden;
-        }
-
-        /* =========================================================
-           背景
-        ========================================================= */
-
-        .bg-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: -10;
-
-            background:
-                linear-gradient(
-                    135deg,
-                    rgba(255,255,255,.35),
-                    rgba(224,239,254,.88)
-                );
-
-            backdrop-filter: blur(10px);
-        }
-
-        .snow-glow {
-            position: fixed;
-            border-radius: 999px;
-            filter: blur(80px);
-            pointer-events: none;
-            z-index: -5;
-        }
-
-        .snow-glow.one {
-            width: 420px;
-            height: 420px;
-            background: rgba(56,189,248,.18);
-            top: -180px;
-            left: -100px;
-        }
-
-        .snow-glow.two {
-            width: 380px;
-            height: 380px;
-            background: rgba(14,165,233,.12);
-            right: -100px;
-            bottom: -120px;
-        }
-
-        /* =========================================================
-           Glass
-        ========================================================= */
-
-        .glass-card {
-            background: var(--glass);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-
-            border: 1px solid var(--border);
-
-            box-shadow:
-                var(--shadow),
-                inset 0 1px 0 rgba(255,255,255,.8);
-
-            border-radius: 30px;
-        }
-
-        /* =========================================================
-           導覽列
-        ========================================================= */
-
-        #main-header {
-            transition: .5s ease;
-        }
-
-        .text-gradient-polar {
-            background:
-                linear-gradient(
-                    135deg,
-                    #082f49 0%,
-                    #0284c7 60%,
-                    #0ea5e9 100%
-                );
-
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }
-
-        /* =========================================================
-           主體
-        ========================================================= */
-
-        .register-stage {
-            width: 100%;
-            max-width: 1040px;
-
-            margin: 0 auto;
-
-            padding:
-                145px 24px
-                90px;
-        }
-
-        /*
-            這就是整個「假切頁」的核心。
-
-            viewport：
-            只看得到一張卡片。
-
-            track：
-            實際寬度是兩張卡片。
-
-            translateX：
-            控制左右滑動。
-        */
-
-        .auth-viewport {
-            position: relative;
-
-            width: 100%;
-            max-width: 900px;
-
-            margin: 0 auto;
-
-            overflow: hidden;
-
-            border-radius: 32px;
-        }
-
-        .auth-track {
-            display: flex;
-
-            width: 200%;
-
-            transform: translateX(0);
-
-            transition:
-                transform 850ms var(--transition);
-        }
-
-        .auth-track.team-mode {
-            transform: translateX(-50%);
-        }
-
-        .auth-page {
-            position: relative;
-
-            width: 50%;
-            flex: 0 0 50%;
-
-            min-height: 680px;
-
-            overflow: hidden;
-
-            padding: 52px;
-
-            background:
-                linear-gradient(
-                    135deg,
-                    rgba(255,255,255,.88),
-                    rgba(239,248,255,.72)
-                );
-
-            backdrop-filter: blur(24px);
-            -webkit-backdrop-filter: blur(24px);
-
-            border: 1px solid rgba(255,255,255,.78);
-
-            box-shadow:
-                0 30px 100px -30px rgba(8,47,73,.28),
-                inset 0 1px 0 rgba(255,255,255,.9);
-        }
-
-        /* 左頁 */
-        .auth-page.player {
-            border-radius: 32px 0 0 32px;
-        }
-
-        /* 右頁 */
-        .auth-page.team {
-            border-radius: 0 32px 32px 0;
-        }
-
-        /* =========================================================
-           裝飾背景
-        ========================================================= */
-
-        .page-decoration {
-            position: absolute;
-            pointer-events: none;
-
-            width: 600px;
-            height: 600px;
-
-            border-radius: 50%;
-
-            border:
-                1px solid rgba(14,165,233,.10);
-
-            box-shadow:
-                0 0 0 70px rgba(14,165,233,.025),
-                0 0 0 140px rgba(14,165,233,.02);
-
-            transition:
-                transform 1s ease;
-        }
-
-        .player .page-decoration {
-            right: -330px;
-            top: -300px;
-        }
-
-        .team .page-decoration {
-            left: -330px;
-            top: -300px;
-        }
-
-        .diagonal-light {
-            position: absolute;
-
-            width: 700px;
-            height: 180px;
-
-            background:
-                linear-gradient(
-                    90deg,
-                    transparent,
-                    rgba(56,189,248,.13),
-                    transparent
-                );
-
-            transform: rotate(-35deg);
-
-            pointer-events: none;
-        }
-
-        .player .diagonal-light {
-            right: -250px;
-            bottom: 60px;
-        }
-
-        .team .diagonal-light {
-            left: -250px;
-            bottom: 60px;
-        }
-
-        /* =========================================================
-           Logo
-        ========================================================= */
-
-        .page-logo {
-            position: absolute;
-
-            width: 150px;
-            height: 150px;
-
-            object-fit: cover;
-
-            border-radius: 36px;
-
-            opacity: .075;
-
-            filter:
-                saturate(.8)
-                blur(.2px);
-
-            pointer-events: none;
-
-            transition:
-                transform 900ms var(--transition),
-                opacity .6s ease;
-        }
-
-        .player .page-logo {
-            right: 42px;
-            top: 35px;
-
-            transform: rotate(8deg);
-        }
-
-        .team .page-logo {
-            left: 42px;
-            top: 35px;
-
-            transform: rotate(-8deg);
-        }
-
-        .team-mode .player .page-logo {
-            transform:
-                translateX(-50px)
-                rotate(-8deg);
-        }
-
-        .team-mode .team .page-logo {
-            transform:
-                translateX(50px)
-                rotate(8deg);
-        }
-
-        /* =========================================================
-           表單內容
-        ========================================================= */
-
-        .page-content {
-            position: relative;
-            z-index: 5;
-
-            max-width: 690px;
-            margin: 0 auto;
-        }
-
-        .page-heading {
-            margin-bottom: 34px;
-        }
-
-        .page-label {
-            color: #0284c7;
-
-            font-family: monospace;
-
-            font-size: 12px;
-
-            letter-spacing: .28em;
-
-            text-transform: uppercase;
-        }
-
-        .page-title {
-            margin-top: 8px;
-
-            color: #082f49;
-
-            font-size: 32px;
-            font-weight: 900;
-
-            letter-spacing: .06em;
-        }
-
-        .page-description {
-            margin-top: 8px;
-
-            color: #64748b;
-
-            font-size: 14px;
-
-            line-height: 1.8;
-        }
-
-        /* =========================================================
-           Form
-        ========================================================= */
-
-        .field {
-            margin-bottom: 22px;
-        }
-
-        .field-label {
-            display: block;
-
-            margin-bottom: 8px;
-
-            color: #0c4a6e;
-
-            font-size: 13px;
-
-            font-weight: 800;
-
-            letter-spacing: .12em;
-        }
-
-        .field-label span {
-            color: #7c8da0;
-
-            font-size: 11px;
-
-            font-weight: 400;
-
-            letter-spacing: 0;
-        }
-
-        .field-input {
-            width: 100%;
-
-            padding: 15px 17px;
-
-            border-radius: 14px;
-
-            border:
-                1px solid #c7e3f5;
-
-            background:
-                rgba(255,255,255,.72);
-
-            color: #082f49;
-
-            outline: none;
-
-            font-size: 15px;
-
-            box-shadow:
-                0 5px 18px rgba(14,165,233,.06);
-
-            transition:
-                border-color .25s ease,
-                box-shadow .25s ease,
-                transform .25s ease;
-        }
-
-        .field-input:focus {
-            border-color: #38bdf8;
-
-            box-shadow:
-                0 0 0 4px rgba(56,189,248,.12),
-                0 8px 24px rgba(14,165,233,.10);
-        }
-
-        textarea.field-input {
-            resize: vertical;
-            min-height: 100px;
-        }
-
-        /* =========================================================
-           按鈕
-        ========================================================= */
-
-        .submit-btn {
-            position: relative;
-
-            width: 100%;
-
-            padding: 16px;
-
-            border: none;
-            border-radius: 15px;
-
-            background:
-                linear-gradient(
-                    135deg,
-                    #082f49,
-                    #075985
-                );
-
-            color: white;
-
-            font-weight: 800;
-
-            letter-spacing: .16em;
-
-            cursor: pointer;
-
-            overflow: hidden;
-
-            box-shadow:
-                0 15px 30px rgba(8,47,73,.22);
-
-            transition:
-                transform .25s ease,
-                box-shadow .25s ease;
-        }
-
-        .submit-btn::before {
-            content: "";
-
-            position: absolute;
-
-            top: 0;
-            left: -100%;
-
-            width: 100%;
-            height: 100%;
-
-            background:
-                linear-gradient(
-                    90deg,
-                    transparent,
-                    rgba(255,255,255,.18),
-                    transparent
-                );
-
-            transition: left .6s ease;
-        }
-
-        .submit-btn:hover::before {
-            left: 100%;
-        }
-
-        .submit-btn:hover {
-            transform: translateY(-2px);
-
-            box-shadow:
-                0 20px 35px rgba(8,47,73,.28);
-        }
-
-        .submit-btn:active {
-            transform: scale(.98);
-        }
-
-        /* =========================================================
-           切頁按鈕
-        ========================================================= */
-
-        .switch-area {
-            margin-top: 28px;
-
-            display: flex;
-
-            justify-content: center;
-            align-items: center;
-
-            gap: 7px;
-
-            color: #94a3b8;
-
-            font-size: 13px;
-        }
-
-        .switch-btn {
-            border: none;
-            background: none;
-
-            padding: 0;
-
-            color: #0284c7;
-
-            font-weight: 800;
-
-            cursor: pointer;
-
-            transition:
-                color .2s ease;
-        }
-
-        .switch-btn:hover {
-            color: #082f49;
-        }
-
-        /* =========================================================
-           分頁裝飾線
-        ========================================================= */
-
-        .page-number {
-            position: absolute;
-
-            bottom: 28px;
-
-            font-family: monospace;
-
-            font-size: 10px;
-
-            color: rgba(8,47,73,.22);
-
-            letter-spacing: .25em;
-        }
-
-        .player .page-number {
-            left: 52px;
-        }
-
-        .team .page-number {
-            right: 52px;
-        }
-
-        /* =========================================================
-           Feedback
-        ========================================================= */
-
-        .feedback {
-            display: none;
-
-            margin-top: 15px;
-
-            padding: 12px;
-
-            border-radius: 12px;
-
-            text-align: center;
-
-            font-size: 13px;
-
-            font-weight: 700;
-        }
-
-        .feedback.error {
-            display: block;
-
-            color: #be123c;
-
-            background: #fff1f2;
-
-            border: 1px solid #fecdd3;
-        }
-
-        .feedback.success {
-            display: block;
-
-            color: #047857;
-
-            background: #ecfdf5;
-
-            border: 1px solid #a7f3d0;
-        }
-
-        /* =========================================================
-           Footer
-        ========================================================= */
-
-        footer {
-            border-top: 1px solid rgba(186,224,253,.7);
-
-            background: rgba(255,255,255,.42);
-
-            padding: 45px 24px;
-        }
-
-        /* =========================================================
-           Modal
-        ========================================================= */
-
-        .modal {
-            opacity: 0;
-            pointer-events: none;
-
-            transition: opacity .3s ease;
-        }
-
-        .modal.active {
-            opacity: 1;
-            pointer-events: auto;
-        }
-
-        .modal-box {
-            transform: scale(.94) translateY(10px);
-
-            transition:
-                transform .35s var(--transition);
-        }
-
-        .modal.active .modal-box {
-            transform: scale(1) translateY(0);
-        }
-
-        /* =========================================================
-           Mobile
-        ========================================================= */
-
-        @media (max-width: 768px) {
-
-            .register-stage {
-                padding:
-                    120px 14px
-                    55px;
-            }
-
-            .auth-page {
-                min-height: 700px;
-
-                padding:
-                    38px 24px;
-            }
-
-            .auth-page.player {
-                border-radius: 26px 0 0 26px;
-            }
-
-            .auth-page.team {
-                border-radius: 0 26px 26px 0;
-            }
-
-            .page-title {
-                font-size: 26px;
-            }
-
-            .page-description {
-                font-size: 13px;
-            }
-
-            .page-logo {
-                width: 100px;
-                height: 100px;
-            }
-
-            .player .page-logo {
-                right: 25px;
-                top: 28px;
-            }
-
-            .team .page-logo {
-                left: 25px;
-                top: 28px;
-            }
-        }
-
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fuguangji | Lightweight 3D Viewer</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+    margin:0;
+    overflow:hidden;
+    background:#101722;
+    color:#e6eff8;
+    font-family:Arial,sans-serif;
+}
+canvas{display:block}
+#panel{
+    position:absolute;
+    top:14px;left:14px;
+    width:290px;
+    padding:15px;
+    border:1px solid #344c65;
+    border-radius:10px;
+    background:rgba(15,27,42,.94);
+    z-index:2;
+}
+h2{font-size:18px;margin:0 0 12px}
+button,.file{
+    display:inline-block;
+    padding:9px 11px;
+    margin:3px 2px;
+    background:#254b6e;
+    border:1px solid #527da3;
+    border-radius:5px;
+    color:white;
+    cursor:pointer;
+    font-size:12px;
+}
+button:hover,.file:hover{background:#3673a5}
+input{display:none}
+#drop{
+    margin:12px 0;
+    padding:20px 8px;
+    border:1px dashed #6384a2;
+    border-radius:7px;
+    text-align:center;
+    color:#abc3da;
+    font-size:12px;
+}
+#drop.active{background:#254b6e}
+.info{
+    font-size:12px;
+    color:#b5c8d9;
+    line-height:2;
+}
+#status{
+    color:#85d8ff;
+    font-size:12px;
+    margin-top:8px;
+    overflow-wrap:anywhere;
+}
+#help{
+    position:absolute;
+    bottom:14px;left:14px;
+    padding:12px;
+    background:rgba(15,27,42,.85);
+    border-radius:7px;
+    font-size:12px;
+    line-height:1.8;
+    pointer-events:none;
+}
+#fps{
+    position:absolute;
+    top:14px;right:14px;
+    padding:9px 13px;
+    background:rgba(15,27,42,.85);
+    border-radius:7px;
+    font-size:12px;
+}
+</style>
+
+<script type="importmap">
+{
+ "imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+ }
+}
+</script>
 </head>
 
-
-<body class="antialiased">
-
-    <!-- 背景 -->
-    <div class="bg-overlay"></div>
-    <div class="snow-glow one"></div>
-    <div class="snow-glow two"></div>
-
-
-    <!-- =========================================================
-         Header
-    ========================================================== -->
-
-    <header
-        id="main-header"
-        class="fixed w-full z-50 top-0 py-3 px-6"
-    >
-
-        <div
-            class="
-                max-w-7xl mx-auto
-                px-6 py-3
-                flex justify-between items-center
-                glass-card
-            "
-        >
-
-            <a
-                href="../index.html"
-                class="
-                    flex items-center gap-3
-                    text-polar-950
-                    font-bold
-                    tracking-widest
-                    text-lg
-                "
-            >
-
-                <img
-                    src="../../assets/logo.jpg"
-                    alt="2027 Winter UHC Logo"
-                    class="
-                        w-10 h-10
-                        rounded-xl
-                        object-cover
-                        border border-white/70
-                        shadow-sm
-                    "
-                >
-
-                <span
-                    class="
-                        font-display
-                        tracking-wider
-                        text-gradient-polar
-                    "
-                >
-                    WINTER UHC
-                </span>
-
-            </a>
-
-
-            <nav
-                class="
-                    hidden md:flex
-                    items-center gap-8
-                    text-sm
-                    font-medium
-                    tracking-wider
-                    text-polar-900
-                "
-            >
-
-                <a href="../" class="hover:text-polar-500 transition-colors">
-                    首頁
-                </a>
-
-                <a href="../encyclopedia" class="hover:text-polar-500 transition-colors">
-                    系統百科
-                </a>
-
-                <a href="../database" class="hover:text-polar-500 transition-colors">
-                    礦物裝備
-                </a>
-
-                <a href="../rules" class="hover:text-polar-500 transition-colors">
-                    賽事規則
-                </a>
-
-                <a href="../progress" class="hover:text-polar-500 transition-colors">
-                    開發進度
-                </a>
-
-            </nav>
-
-
-            <button
-                id="mobile-menu-btn"
-                class="
-                    md:hidden
-                    text-polar-950
-                    p-1
-                "
-            >
-                <i data-lucide="menu"></i>
-            </button>
-
-        </div>
-
-
-        <!-- Mobile menu -->
-
-        <div
-            id="mobile-menu"
-            class="
-                hidden md:hidden
-                max-w-7xl mx-auto
-                mt-2
-                glass-card
-                p-6
-                flex flex-col gap-4
-                text-polar-900
-            "
-        >
-
-            <a href="../index.html" class="mobile-link">
-                首頁
-            </a>
-
-            <a href="../encyclopedia" class="mobile-link">
-                系統百科
-            </a>
-
-            <a href="../database" class="mobile-link">
-                礦物裝備
-            </a>
-
-            <a href="../rules" class="mobile-link">
-                賽事規則
-            </a>
-
-            <a href="../progress" class="mobile-link">
-                開發進度
-            </a>
-
-            <a
-                href="../register"
-                class="mobile-link text-polar-500 font-bold"
-            >
-                立即報名
-            </a>
-
-        </div>
-
-    </header>
-
-
-    <!-- =========================================================
-         主體
-    ========================================================== -->
-
-    <main class="register-stage">
-
-        <div class="text-center mb-7">
-
-            <span
-                class="
-                    text-polar-600
-                    font-mono
-                    text-xs
-                    uppercase
-                    tracking-[.3em]
-                "
-            >
-                2027 WINTER UHC
-            </span>
-
-            <h1
-                class="
-                    mt-2
-                    text-2xl
-                    md:text-3xl
-                    font-black
-                    text-polar-950
-                    tracking-wider
-                "
-            >
-                報名中心
-            </h1>
-
-        </div>
-
-
-        <!-- =====================================================
-             假切頁 Viewport
-        ====================================================== -->
-
-        <div class="auth-viewport">
-
-            <div id="auth-track" class="auth-track">
-
-
-                <!-- =================================================
-                     個人報名頁
-                ================================================== -->
-
-                <section class="auth-page player">
-
-                    <div class="page-decoration"></div>
-                    <div class="diagonal-light"></div>
-
-                    <img
-                        src="../../assets/logo.jpg"
-                        class="page-logo"
-                        alt=""
-                    >
-
-
-                    <div class="page-content">
-
-                        <div class="page-heading">
-
-                            <div class="page-label">
-                                PLAYER REGISTRATION
-                            </div>
-
-                            <h2 class="page-title">
-                                參賽選手報名
-                            </h2>
-
-                            <p class="page-description">
-                                加入 2027 Winter UHC，
-                                成為極地中的一名生存者。
-                            </p>
-
-                        </div>
-
-
-                        <form
-                            id="registration-form"
-                            onsubmit="return false"
-                        >
-
-                            <!-- 隊伍 -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    隊伍名稱
-                                    <span>
-                                        （單人請留空）
-                                    </span>
-                                </label>
-
-                                <input
-                                    type="text"
-                                    id="team_name"
-                                    class="field-input"
-                                    placeholder="例：GlacialNova"
-                                >
-
-                            </div>
-
-
-                            <!-- Email -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    Email 信箱
-                                </label>
-
-                                <input
-                                    type="email"
-                                    id="email"
-                                    required
-                                    class="field-input"
-                                    placeholder="example@mail.com"
-                                >
-
-                            </div>
-
-
-                            <!-- Bloxd -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    Bloxd ID
-                                </label>
-
-                                <input
-                                    type="text"
-                                    id="bloxd_id"
-                                    required
-                                    class="field-input"
-                                    placeholder="你的遊戲暱稱"
-                                >
-
-                            </div>
-
-
-                            <!-- Description -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    死亡簡介 / 參賽宣言
-                                </label>
-
-                                <textarea
-                                    id="description"
-                                    required
-                                    class="field-input"
-                                    placeholder="請簡述你的生存策略或遺言..."
-                                ></textarea>
-
-                            </div>
-
-
-                            <button
-                                type="button"
-                                id="btn-pre-submit"
-                                onclick="handlePreSubmit()"
-                                class="submit-btn"
-                            >
-                                提交報名申請
-                            </button>
-
-
-                            <div
-                                id="form-feedback"
-                                class="feedback"
-                            ></div>
-
-                        </form>
-
-
-                        <div class="switch-area">
-
-                            <span>
-                                想建立自己的隊伍？
-                            </span>
-
-                            <button
-                                type="button"
-                                class="switch-btn"
-                                onclick="switchToTeam()"
-                            >
-                                建立隊伍 →
-                            </button>
-
-                        </div>
-
-                    </div>
-
-
-                    <div class="page-number">
-                        01 / PLAYER
-                    </div>
-
-                </section>
-
-
-
-                <!-- =================================================
-                     隊伍報名頁
-                ================================================== -->
-
-                <section class="auth-page team">
-
-                    <div class="page-decoration"></div>
-                    <div class="diagonal-light"></div>
-
-                    <img
-                        src="../../assets/logo.jpg"
-                        class="page-logo"
-                        alt=""
-                    >
-
-
-                    <div class="page-content">
-
-                        <div class="page-heading">
-
-                            <div class="page-label">
-                                TEAM REGISTRATION
-                            </div>
-
-                            <h2 class="page-title">
-                                建立參賽隊伍
-                            </h2>
-
-                            <p class="page-description">
-                                建立隊伍後，其他選手即可透過隊伍名稱加入。
-                            </p>
-
-                        </div>
-
-
-                        <form
-                            id="team-form"
-                            onsubmit="return false"
-                        >
-
-                            <!-- 隊伍名稱 -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    隊伍名稱
-                                </label>
-
-                                <input
-                                    type="text"
-                                    id="new_team_name"
-                                    required
-                                    class="field-input"
-                                    placeholder="例：GlacialNova"
-                                >
-
-                            </div>
-
-
-                            <!-- 隊長 -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    隊長 Bloxd ID
-                                </label>
-
-                                <input
-                                    type="text"
-                                    id="captain_id"
-                                    required
-                                    class="field-input"
-                                    placeholder="隊長的遊戲暱稱"
-                                >
-
-                            </div>
-
-
-                            <!-- Email -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    隊長 Email
-                                </label>
-
-                                <input
-                                    type="email"
-                                    id="captain_email"
-                                    required
-                                    class="field-input"
-                                    placeholder="captain@example.com"
-                                >
-
-                            </div>
-
-
-                            <!-- 宣言 -->
-
-                            <div class="field">
-
-                                <label class="field-label">
-                                    隊伍宣言
-                                    <span>
-                                        （選填）
-                                    </span>
-                                </label>
-
-                                <textarea
-                                    id="team_description"
-                                    class="field-input"
-                                    placeholder="介紹一下你們的隊伍吧。"
-                                ></textarea>
-
-                            </div>
-
-
-                            <button
-                                type="button"
-                                id="btn-create-team"
-                                onclick="createTeam()"
-                                class="submit-btn"
-                            >
-                                建立參賽隊伍
-                            </button>
-
-
-                            <div
-                                id="team-feedback"
-                                class="feedback"
-                            ></div>
-
-                        </form>
-
-
-                        <div class="switch-area">
-
-                            <button
-                                type="button"
-                                class="switch-btn"
-                                onclick="switchToPlayer()"
-                            >
-                                ← 返回選手報名
-                            </button>
-
-                        </div>
-
-                    </div>
-
-
-                    <div class="page-number">
-                        TEAM / 02
-                    </div>
-
-                </section>
-
-            </div>
-
-        </div>
-
-    </main>
-
-
-    <!-- =========================================================
-         Footer
-    ========================================================== -->
-
-    <footer>
-
-        <div
-            class="
-                max-w-7xl mx-auto
-                flex flex-col md:flex-row
-                justify-between
-                items-center
-                gap-6
-            "
-        >
-
-            <div
-                class="
-                    flex items-center gap-3
-                    font-bold
-                    tracking-widest
-                "
-            >
-
-                <i
-                    data-lucide="snowflake"
-                    class="text-polar-500"
-                ></i>
-
-                <span class="font-display">
-                    WINTER UHC 2027
-                </span>
-
-            </div>
-
-            <p class="text-sm text-polar-600">
-                &copy; 2027 Winter UHC Championship.
-                非官方社群賽事。
-            </p>
-
-        </div>
-
-    </footer>
-
-
-    <!-- =========================================================
-         確認 Modal
-    ========================================================== -->
-
-    <div
-        id="confirm-modal"
-        class="
-            modal
-            fixed inset-0
-            z-[100]
-            flex items-center justify-center
-            p-5
-        "
-    >
-
-        <div
-            class="
-                absolute inset-0
-                bg-polar-950/40
-                backdrop-blur-sm
-            "
-            onclick="closeModal()"
-        ></div>
-
-
-        <div
-            class="
-                modal-box
-                glass-card
-                p-7
-                w-full
-                max-w-md
-                relative z-10
-            "
-        >
-
-            <h2
-                class="
-                    text-xl
-                    font-bold
-                    text-polar-950
-                    mb-5
-                    pb-3
-                    border-b
-                    border-polar-200
-                    flex
-                    items-center
-                    gap-2
-                "
-            >
-
-                <i
-                    data-lucide="check-circle"
-                    class="text-polar-500"
-                ></i>
-
-                請確認資料
-
-            </h2>
-
-
-            <div
-                id="modal-details"
-                class="
-                    space-y-3
-                    text-polar-900
-                    text-sm
-                    mb-7
-                "
-            ></div>
-
-
-            <div class="flex gap-3">
-
-                <button
-                    onclick="closeModal()"
-                    class="
-                        flex-1
-                        py-3
-                        bg-white/60
-                        border
-                        border-polar-200
-                        text-polar-800
-                        rounded-xl
-                        font-bold
-                    "
-                >
-                    返回修改
-                </button>
-
-                <button
-                    onclick="submitToSupabase()"
-                    id="btn-final-submit"
-                    class="
-                        flex-1
-                        py-3
-                        bg-polar-900
-                        text-white
-                        rounded-xl
-                        font-bold
-                    "
-                >
-                    確認送出
-                </button>
-
-            </div>
-
-        </div>
-
+<body>
+
+<div id="panel">
+    <h2>3D Model Viewer</h2>
+
+    <label class="file">
+        開啟 ZIP
+        <input id="file" type="file" accept=".zip">
+    </label>
+
+    <button id="reset">重設視角</button>
+    <button id="gridBtn">網格 ON/OFF</button>
+    <button id="axisBtn">座標軸 ON/OFF</button>
+    <button id="fullBtn">全螢幕</button>
+
+    <div id="drop">
+        將 ZIP 檔案拖曳至此處
+        <br>需包含 OBJ / MTL
     </div>
 
+    <div class="info">
+        模型：<span id="name">無</span><br>
+        頂點：<span id="vertices">0</span><br>
+        三角面：<span id="faces">0</span><br>
+        材質：<span id="materials">0</span><br>
+        渲染呼叫：<span id="calls">0</span><br>
+        GPU 幾何：<span id="memory">0</span>
+    </div>
 
-    <!-- =========================================================
-         JavaScript
-    ========================================================== -->
+    <div id="status">等待載入...</div>
+</div>
 
-    <script>
+<div id="help">
+    左鍵：旋轉<br>
+    右鍵：平移<br>
+    滾輪：縮放<br>
+    WASD：移動<br>
+    Q / E：上下移動
+</div>
 
-        lucide.createIcons();
+<div id="fps">FPS: <span id="fpsValue">0</span></div>
 
+<script type="module">
 
-        /* =========================================================
-           Mobile Menu
-        ========================================================== */
+import * as THREE from 'three';
 
-        const mobileBtn =
-            document.getElementById('mobile-menu-btn');
+import {OBJLoader}
+from 'three/addons/loaders/OBJLoader.js';
 
-        const mobileMenu =
-            document.getElementById('mobile-menu');
+import {MTLLoader}
+from 'three/addons/loaders/MTLLoader.js';
 
-        mobileBtn.addEventListener('click', () => {
-            mobileMenu.classList.toggle('hidden');
+import {OrbitControls}
+from 'three/addons/controls/OrbitControls.js';
+
+import JSZip from
+'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
+
+// ====================================
+// 1. 場景初始化
+// ====================================
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101722);
+
+const camera = new THREE.PerspectiveCamera(
+    60,
+    innerWidth / innerHeight,
+    0.01,
+    100000
+);
+
+camera.position.set(10,10,10);
+
+const renderer = new THREE.WebGLRenderer({
+    antialias:false,
+    powerPreference:'low-power',
+    alpha:false
+});
+
+renderer.setPixelRatio(
+    Math.min(devicePixelRatio,1)
+);
+
+renderer.setSize(innerWidth,innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = false;
+
+document.body.appendChild(renderer.domElement);
+
+// ====================================
+// 2. 控制器
+// ====================================
+
+const controls = new OrbitControls(
+    camera,
+    renderer.domElement
+);
+
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+controls.enablePan = true;
+controls.screenSpacePanning = true;
+controls.zoomSpeed = 1;
+controls.panSpeed = 0.8;
+
+// ====================================
+// 3. 光源
+// ====================================
+
+scene.add(
+    new THREE.AmbientLight(0xffffff,2)
+);
+
+const light = new THREE.DirectionalLight(
+    0xffffff,1.5
+);
+
+light.position.set(10,20,10);
+scene.add(light);
+
+// ====================================
+// 4. 輔助物件
+// ====================================
+
+const grid = new THREE.GridHelper(
+    100,50,0x45617c,0x263b50
+);
+
+scene.add(grid);
+
+const axes = new THREE.AxesHelper(5);
+scene.add(axes);
+
+// ====================================
+// 5. 模型管理
+// ====================================
+
+let model = null;
+let zipURLs = [];
+let modelSize = 10;
+
+const fileInput = document.getElementById('file');
+
+function status(message){
+    document.getElementById('status').textContent =
+        message;
+}
+
+function normalizePath(path){
+    let p = String(path).replace(/\\/g,'/');
+
+    try{
+        p = decodeURIComponent(p);
+    }catch{}
+
+    const parts = [];
+
+    for(const part of p.split('/')){
+        if(!part || part === '.') continue;
+
+        if(part === '..'){
+            parts.pop();
+        }else{
+            parts.push(part);
+        }
+    }
+
+    return parts.join('/');
+}
+
+function getDirectory(path){
+    const i = path.lastIndexOf('/');
+    return i < 0 ? '' : path.slice(0,i+1);
+}
+
+function disposeModel(obj){
+    obj.traverse(child=>{
+        if(!child.isMesh) return;
+
+        child.geometry.dispose();
+
+        const materials = Array.isArray(child.material)
+            ? child.material
+            : [child.material];
+
+        for(const material of materials){
+            if(!material) continue;
+
+            // 材質可能持有貼圖
+            for(const key of Object.keys(material)){
+                const value = material[key];
+
+                if(value && value.isTexture){
+                    value.dispose();
+                }
+            }
+
+            material.dispose();
+        }
+    });
+}
+
+function clearModel(){
+    if(model){
+        scene.remove(model);
+        disposeModel(model);
+        model = null;
+    }
+
+    for(const url of zipURLs){
+        URL.revokeObjectURL(url);
+    }
+
+    zipURLs = [];
+}
+
+// ====================================
+// 6. ZIP 載入
+// ====================================
+
+async function loadZIP(file){
+
+    if(!file || !file.name.toLowerCase().endsWith('.zip')){
+        status('請選擇 ZIP 檔案');
+        return;
+    }
+
+    status('正在讀取 ZIP...');
+    fileInput.disabled = true;
+
+    try{
+
+        const zip = await JSZip.loadAsync(file);
+
+        const entries = Object.values(zip.files)
+            .filter(f => !f.dir);
+
+        // 尋找 OBJ
+        const objFiles = entries.filter(
+            f => /\.obj$/i.test(f.name)
+        );
+
+        if(objFiles.length === 0){
+            throw new Error('ZIP 中找不到 OBJ');
+        }
+
+        // 優先找 ZIP 根目錄的 OBJ
+        objFiles.sort((a,b)=>{
+            const depthA = a.name.split('/').length;
+            const depthB = b.name.split('/').length;
+            return depthA-depthB;
         });
 
-        document.querySelectorAll('.mobile-link')
-            .forEach(link => {
+        const objFile = objFiles[0];
+        const objPath = normalizePath(objFile.name);
+        const objDir = getDirectory(objPath);
 
-                link.addEventListener('click', () => {
-                    mobileMenu.classList.add('hidden');
-                });
+        status('正在解析 OBJ...');
 
-            });
+        const objText = await objFile.async('text');
 
+        // 讀取 OBJ 的 mtllib 宣告
+        const mtllibMatch = objText.match(
+            /^\s*mtllib\s+(.+)$/im
+        );
 
-        /* =========================================================
-           Supabase
-        ========================================================== */
+        let mtlFile = null;
 
-        const SUPABASE_URL =
-            'https://your-project-id.supabase.co';
+        if(mtllibMatch){
 
-        const SUPABASE_ANON_KEY =
-            'your-anon-key';
+            const reference = mtllibMatch[1]
+                .trim()
+                .replace(/^["']|["']$/g,'');
 
-        const supabase =
-            window.supabase.createClient(
-                SUPABASE_URL,
-                SUPABASE_ANON_KEY
+            const expected = normalizePath(
+                objDir + reference
             );
 
-
-        /* =========================================================
-           假切頁
-        ========================================================== */
-
-        const authTrack =
-            document.getElementById('auth-track');
-
-
-        let currentMode = 'player';
-
-
-        function switchToTeam() {
-
-            if (currentMode === 'team') return;
-
-            currentMode = 'team';
-
-            authTrack.classList.add('team-mode');
-
-            window.scrollTo({
-                top: 0,
-                behavior: 'smooth'
-            });
-
-        }
-
-
-        function switchToPlayer() {
-
-            if (currentMode === 'player') return;
-
-            currentMode = 'player';
-
-            authTrack.classList.remove('team-mode');
-
-            window.scrollTo({
-                top: 0,
-                behavior: 'smooth'
-            });
-
-        }
-
-
-        /* =========================================================
-           Feedback
-        ========================================================== */
-
-        function showFeedback(
-            id,
-            message,
-            type = 'error'
-        ) {
-
-            const box =
-                document.getElementById(id);
-
-            box.textContent = message;
-
-            box.className =
-                `feedback ${type}`;
-
-        }
-
-
-        function hideFeedback(id) {
-
-            const box =
-                document.getElementById(id);
-
-            box.className = 'feedback';
-
-            box.textContent = '';
-
-        }
-
-
-        /* =========================================================
-           個人報名
-        ========================================================== */
-
-        let pendingRegistrationData = null;
-
-
-        async function handlePreSubmit() {
-
-            hideFeedback('form-feedback');
-
-            const btn =
-                document.getElementById(
-                    'btn-pre-submit'
-                );
-
-
-            const teamName =
-                document
-                    .getElementById('team_name')
-                    .value
-                    .trim();
-
-            const email =
-                document
-                    .getElementById('email')
-                    .value
-                    .trim();
-
-            const bloxdId =
-                document
-                    .getElementById('bloxd_id')
-                    .value
-                    .trim();
-
-            const description =
-                document
-                    .getElementById('description')
-                    .value
-                    .trim();
-
-
-            /* 基本驗證 */
-
-            if (
-                !email ||
-                !bloxdId ||
-                !description
-            ) {
-
-                showFeedback(
-                    'form-feedback',
-                    '❌ 尚有必填欄位未填寫'
-                );
-
-                return;
-            }
-
-
-            if (
-                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/
-                    .test(email)
-            ) {
-
-                showFeedback(
-                    'form-feedback',
-                    '❌ Email 格式不正確'
-                );
-
-                return;
-            }
-
-
-            if (bloxdId.length < 3) {
-
-                showFeedback(
-                    'form-feedback',
-                    '❌ Bloxd ID 長度需至少 3 個字元'
-                );
-
-                return;
-            }
-
-
-            const original =
-                btn.innerHTML;
-
-
-            btn.innerHTML =
-                '<i data-lucide="loader-2" class="w-5 h-5 animate-spin mx-auto"></i>';
-
-            btn.disabled = true;
-
-            lucide.createIcons();
-
-
-            try {
-
-                let teamId = null;
-                let captainName = '無';
-                let teamMembers = [];
-                let isSolo = true;
-
-
-                /* 查詢隊伍 */
-
-                if (teamName !== '') {
-
-                    isSolo = false;
-
-                    const {
-                        data: teamData,
-                        error: teamError
-                    } = await supabase
-                        .from('teams')
-                        .select('id, captain')
-                        .eq(
-                            'team_name',
-                            teamName
-                        )
-                        .maybeSingle();
-
-
-                    if (teamError) {
-                        throw new Error(
-                            '資料庫查詢失敗，請稍後再試'
-                        );
-                    }
-
-
-                    if (!teamData) {
-                        throw new Error(
-                            '❌ 找不到這支隊伍'
-                        );
-                    }
-
-
-                    teamId = teamData.id;
-
-                    captainName =
-                        teamData.captain ||
-                        '未知';
-
-
-                    const {
-                        data: members
-                    } = await supabase
-                        .from('players')
-                        .select('bloxd_id')
-                        .eq(
-                            'team_id',
-                            teamId
-                        );
-
-
-                    if (members) {
-
-                        teamMembers =
-                            members.map(
-                                m => m.bloxd_id
-                            );
-
-                    }
-
-                }
-
-
-                /* 玩家重複 */
-
-                const {
-                    data: existingPlayer,
-                    error: playerError
-                } = await supabase
-                    .from('players')
-                    .select('id')
-                    .eq(
-                        'bloxd_id',
-                        bloxdId
-                    )
-                    .maybeSingle();
-
-
-                if (playerError) {
-                    throw new Error(
-                        '玩家資料查詢失敗'
-                    );
-                }
-
-
-                if (existingPlayer) {
-                    throw new Error(
-                        '❌ 此玩家已完成報名'
-                    );
-                }
-
-
-                /* Email 重複 */
-
-                const {
-                    data: existingEmail,
-                    error: emailError
-                } = await supabase
-                    .from('registrations')
-                    .select('id')
-                    .eq(
-                        'email',
-                        email
-                    )
-                    .maybeSingle();
-
-
-                if (emailError) {
-                    throw new Error(
-                        'Email 查詢失敗'
-                    );
-                }
-
-
-                if (existingEmail) {
-                    throw new Error(
-                        '❌ 此 Email 已完成報名'
-                    );
-                }
-
-
-                /* 暫存 */
-
-                pendingRegistrationData = {
-
-                    team_id: teamId,
-
-                    bloxd_id: bloxdId,
-
-                    email: email,
-
-                    description: description
-
-                };
-
-
-                openModal({
-
-                    isSolo,
-
-                    teamName,
-
-                    captainName,
-
-                    teamMembers,
-
-                    bloxdId,
-
-                    email,
-
-                    description
-
-                });
-
-
-            } catch (error) {
-
-                showFeedback(
-                    'form-feedback',
-                    error.message
-                );
-
-            } finally {
-
-                btn.innerHTML = original;
-
-                btn.disabled = false;
-
-                lucide.createIcons();
-
-            }
-
-        }
-
-
-        /* =========================================================
-           Modal
-        ========================================================== */
-
-        function openModal(data) {
-
-            const box =
-                document.getElementById(
-                    'modal-details'
-                );
-
-
-            if (data.isSolo) {
-
-                box.innerHTML = `
-
-                    <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                        <span class="text-polar-500 text-xs block mb-1">
-                            身份
-                        </span>
-
-                        <strong>
-                            單人選手
-                        </strong>
-
-                    </div>
-
-
-                    <div class="grid grid-cols-2 gap-3">
-
-                        <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                            <span class="text-polar-500 text-xs block mb-1">
-                                Bloxd ID
-                            </span>
-
-                            <strong>
-                                ${data.bloxdId}
-                            </strong>
-
-                        </div>
-
-
-                        <div class="p-3 bg-white/60 rounded-xl border border-polar-100 truncate">
-
-                            <span class="text-polar-500 text-xs block mb-1">
-                                Email
-                            </span>
-
-                            <strong>
-                                ${data.email}
-                            </strong>
-
-                        </div>
-
-                    </div>
-
-
-                    <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                        <span class="text-polar-500 text-xs block mb-1">
-                            死亡簡介
-                        </span>
-
-                        <strong>
-                            ${data.description}
-                        </strong>
-
-                    </div>
-                `;
-
-            } else {
-
-                const members =
-                    data.teamMembers.length
-                        ? data.teamMembers.join(', ')
-                        : '尚無隊員報名';
-
-
-                box.innerHTML = `
-
-                    <div class="grid grid-cols-2 gap-3">
-
-                        <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                            <span class="text-polar-500 text-xs block mb-1">
-                                隊伍
-                            </span>
-
-                            <strong>
-                                ${data.teamName}
-                            </strong>
-
-                        </div>
-
-
-                        <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                            <span class="text-polar-500 text-xs block mb-1">
-                                身份
-                            </span>
-
-                            <strong>
-                                正式隊員
-                            </strong>
-
-                        </div>
-
-                    </div>
-
-
-                    <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                        <span class="text-polar-500 text-xs block mb-1">
-                            隊長
-                        </span>
-
-                        <strong>
-                            ${data.captainName}
-                        </strong>
-
-                        <div class="text-xs text-polar-600 mt-1">
-                            現有隊員：${members}
-                        </div>
-
-                    </div>
-
-
-                    <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                        <span class="text-polar-500 text-xs block mb-1">
-                            玩家
-                        </span>
-
-                        <strong>
-                            ${data.bloxdId}
-                        </strong>
-
-                        <div class="text-xs text-polar-600 mt-1">
-                            ${data.email}
-                        </div>
-
-                    </div>
-
-
-                    <div class="p-3 bg-white/60 rounded-xl border border-polar-100">
-
-                        <span class="text-polar-500 text-xs block mb-1">
-                            死亡簡介
-                        </span>
-
-                        <strong>
-                            ${data.description}
-                        </strong>
-
-                    </div>
-
-                `;
-
-            }
-
-
-            document
-                .getElementById('confirm-modal')
-                .classList.add('active');
-
-
-            lucide.createIcons();
-
-        }
-
-
-        function closeModal() {
-
-            document
-                .getElementById('confirm-modal')
-                .classList.remove('active');
-
-        }
-
-
-        /* =========================================================
-           寫入玩家報名
-        ========================================================== */
-
-        async function submitToSupabase() {
-
-            if (!pendingRegistrationData) {
-                return;
-            }
-
-
-            const btn =
-                document.getElementById(
-                    'btn-final-submit'
-                );
-
-
-            btn.innerHTML =
-                '寫入中...';
-
-            btn.disabled = true;
-
-
-            try {
-
-                const {
-                    error
-                } = await supabase
-                    .from('registrations')
-                    .insert([{
-
-                        team_id:
-                            pendingRegistrationData.team_id,
-
-                        bloxd_id:
-                            pendingRegistrationData.bloxd_id,
-
-                        email:
-                            pendingRegistrationData.email,
-
-                        description:
-                            pendingRegistrationData.description,
-
-                        created_at:
-                            new Date().toISOString()
-
-                    }]);
-
-
-                if (error) {
-                    throw new Error(
-                        '寫入註冊紀錄失敗'
-                    );
-                }
-
-
-                const {
-                    error: playerError
-                } = await supabase
-                    .from('players')
-                    .insert([{
-
-                        team_id:
-                            pendingRegistrationData.team_id,
-
-                        bloxd_id:
-                            pendingRegistrationData.bloxd_id
-
-                    }]);
-
-
-                if (playerError) {
-                    throw new Error(
-                        '寫入玩家名單失敗'
-                    );
-                }
-
-
-                closeModal();
-
-
-                showFeedback(
-                    'form-feedback',
-                    '✅ 報名成功！期待你在極地中的表現。',
-                    'success'
-                );
-
-
-                document
-                    .getElementById(
-                        'registration-form'
-                    )
-                    .reset();
-
-
-                pendingRegistrationData = null;
-
-
-            } catch (error) {
-
-                closeModal();
-
-
-                showFeedback(
-                    'form-feedback',
-                    `❌ 報名失敗：${error.message}`
-                );
-
-            } finally {
-
-                btn.innerHTML =
-                    '確認送出';
-
-                btn.disabled = false;
-
-            }
-
-        }
-
-
-        /* =========================================================
-           建立隊伍
-        ========================================================== */
-
-        async function createTeam() {
-
-            hideFeedback(
-                'team-feedback'
+            mtlFile = entries.find(
+                f => normalizePath(f.name) === expected
             );
 
+            // 找不到時嘗試以檔名搜尋
+            if(!mtlFile){
+                const basename = reference.split('/').pop();
 
-            const btn =
-                document.getElementById(
-                    'btn-create-team'
+                mtlFile = entries.find(
+                    f => f.name.split('/').pop() === basename
                 );
-
-
-            const teamName =
-                document
-                    .getElementById(
-                        'new_team_name'
-                    )
-                    .value
-                    .trim();
-
-
-            const captain =
-                document
-                    .getElementById(
-                        'captain_id'
-                    )
-                    .value
-                    .trim();
-
-
-            const email =
-                document
-                    .getElementById(
-                        'captain_email'
-                    )
-                    .value
-                    .trim();
-
-
-            const description =
-                document
-                    .getElementById(
-                        'team_description'
-                    )
-                    .value
-                    .trim();
-
-
-            if (!teamName || !captain || !email) {
-
-                showFeedback(
-                    'team-feedback',
-                    '❌ 請填寫所有必填欄位'
-                );
-
-                return;
-
             }
-
-
-            if (teamName.length < 2) {
-
-                showFeedback(
-                    'team-feedback',
-                    '❌ 隊伍名稱太短'
-                );
-
-                return;
-
-            }
-
-
-            if (
-                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/
-                    .test(email)
-            ) {
-
-                showFeedback(
-                    'team-feedback',
-                    '❌ Email 格式不正確'
-                );
-
-                return;
-
-            }
-
-
-            const original =
-                btn.innerHTML;
-
-
-            btn.innerHTML =
-                '<i data-lucide="loader-2" class="w-5 h-5 animate-spin mx-auto"></i>';
-
-            btn.disabled = true;
-
-            lucide.createIcons();
-
-
-            try {
-
-                /* 檢查隊伍名稱 */
-
-                const {
-                    data: existingTeam,
-                    error: checkError
-                } = await supabase
-                    .from('teams')
-                    .select('id')
-                    .eq(
-                        'team_name',
-                        teamName
-                    )
-                    .maybeSingle();
-
-
-                if (checkError) {
-
-                    throw new Error(
-                        '隊伍資料查詢失敗'
-                    );
-
-                }
-
-
-                if (existingTeam) {
-
-                    throw new Error(
-                        '❌ 這個隊伍名稱已經存在'
-                    );
-
-                }
-
-
-                /* 建立隊伍 */
-
-                const {
-                    data,
-                    error
-                } = await supabase
-                    .from('teams')
-                    .insert([{
-
-                        team_name:
-                            teamName,
-
-                        captain:
-                            captain
-
-                        /*
-                            如果你的 teams 表
-                            有 description / email
-                            欄位，可以在這裡加入：
-
-                            email: email,
-                            description: description
-                        */
-
-                    }])
-                    .select()
-                    .single();
-
-
-                if (error) {
-
-                    throw new Error(
-                        '建立隊伍失敗：' +
-                        error.message
-                    );
-
-                }
-
-
-                /* 成功 */
-
-                showFeedback(
-                    'team-feedback',
-                    '✅ 隊伍建立成功！現在可以讓其他選手加入你的隊伍。',
-                    'success'
-                );
-
-
-                document
-                    .getElementById(
-                        'team-form'
-                    )
-                    .reset();
-
-
-            } catch (error) {
-
-                showFeedback(
-                    'team-feedback',
-                    error.message
-                );
-
-            } finally {
-
-                btn.innerHTML =
-                    original;
-
-                btn.disabled = false;
-
-                lucide.createIcons();
-
-            }
-
         }
 
-    </script>
+        // 若 OBJ 沒有指定，尋找 ZIP 中的 MTL
+        if(!mtlFile){
+            const mtlFiles = entries.filter(
+                f => /\.mtl$/i.test(f.name)
+            );
 
+            mtlFile = mtlFiles.find(
+                f => getDirectory(normalizePath(f.name)) === objDir
+            ) || mtlFiles[0];
+        }
+
+        if(!mtlFile){
+            throw new Error('找不到配對的 MTL 檔案');
+        }
+
+        const mtlPath = normalizePath(mtlFile.name);
+        const mtlDir = getDirectory(mtlPath);
+
+        status('正在載入材質與貼圖...');
+
+        const mtlText = await mtlFile.async('text');
+
+        // ====================================
+        // 7. 貼圖資源映射
+        // ====================================
+
+        const textureExtensions =
+            /\.(png|jpe?g|webp|gif|bmp|tga)$/i;
+
+        const textureEntries = entries.filter(
+            f => textureExtensions.test(f.name)
+        );
+
+        const textureMap = new Map();
+
+        // 只解壓縮圖片，其他 ZIP 內容不轉換
+        await Promise.all(
+            textureEntries.map(async entry=>{
+
+                const blob = await entry.async('blob');
+
+                const url = URL.createObjectURL(blob);
+
+                zipURLs.push(url);
+
+                textureMap.set(
+                    normalizePath(entry.name),
+                    url
+                );
+
+            })
+        );
+
+        // Three.js 資源管理器
+        const manager = new THREE.LoadingManager();
+
+        manager.setURLModifier(url=>{
+
+            let path = url;
+
+            // 處理絕對 URL
+            try{
+                const parsed = new URL(url,location.href);
+
+                if(parsed.origin === location.origin){
+                    path = parsed.pathname;
+                }
+            }catch{}
+
+            path = normalizePath(path);
+
+            const resolved = textureMap.get(path);
+
+            if(resolved) return resolved;
+
+            // 再嘗試忽略目錄，匹配同名圖片
+            const basename = path.split('/').pop();
+
+            for(const [key,value] of textureMap){
+                if(key.split('/').pop() === basename){
+                    return value;
+                }
+            }
+
+            console.warn('找不到貼圖:',url);
+
+            return url;
+        });
+
+        // ====================================
+        // 8. MTL 解析
+        // ====================================
+
+        const mtlLoader = new MTLLoader(manager);
+
+        const materials = mtlLoader.parse(
+            mtlText,
+            mtlDir
+        );
+
+        materials.preload();
+
+        // ====================================
+        // 9. OBJ 解析
+        // ====================================
+
+        const objLoader = new OBJLoader(manager);
+
+        objLoader.setMaterials(materials);
+
+        const object = objLoader.parse(objText);
+
+        // 計算統計資料
+        let vertexCount = 0;
+        let faceCount = 0;
+        const usedMaterials = new Set();
+
+        object.traverse(child=>{
+
+            if(!child.isMesh) return;
+
+            const geo = child.geometry;
+
+            if(!geo.attributes.normal){
+                geo.computeVertexNormals();
+            }
+
+            vertexCount += geo.attributes.position.count;
+
+            faceCount += geo.index
+                ? geo.index.count/3
+                : geo.attributes.position.count/3;
+
+            if(Array.isArray(child.material)){
+                child.material.forEach(m=>usedMaterials.add(m));
+            }else{
+                usedMaterials.add(child.material);
+            }
+
+            // 關閉陰影
+            child.castShadow = false;
+            child.receiveShadow = false;
+
+        });
+
+        // ====================================
+        // 10. 置中與相機
+        // ====================================
+
+        clearModel();
+
+        model = object;
+
+        const box = new THREE.Box3().setFromObject(model);
+
+        const center = box.getCenter(new THREE.Vector3());
+
+        model.position.sub(center);
+
+        scene.add(model);
+
+        const size = box.getSize(new THREE.Vector3());
+
+        modelSize = Math.max(
+            size.x,size.y,size.z,0.01
+        );
+
+        const distance = modelSize * 1.8;
+
+        camera.position.set(
+            distance,
+            distance * 0.7,
+            distance
+        );
+
+        camera.near = Math.max(modelSize/10000,0.001);
+        camera.far = Math.max(modelSize*100,1000);
+
+        camera.updateProjectionMatrix();
+
+        controls.target.set(0,0,0);
+
+        controls.minDistance = Math.max(
+            modelSize*0.001,0.01
+        );
+
+        controls.maxDistance = Math.max(
+            modelSize*100,100
+        );
+
+        grid.position.y = -size.y/2;
+        grid.scale.setScalar(
+            Math.max(modelSize/100,0.01)
+        );
+
+        axes.scale.setScalar(
+            Math.max(modelSize/5,0.01)
+        );
+
+        controls.update();
+
+        // ====================================
+        // 11. UI 更新
+        // ====================================
+
+        document.getElementById('name').textContent =
+            objFile.name.split('/').pop();
+
+        document.getElementById('vertices').textContent =
+            Math.round(vertexCount).toLocaleString();
+
+        document.getElementById('faces').textContent =
+            Math.round(faceCount).toLocaleString();
+
+        document.getElementById('materials').textContent =
+            usedMaterials.size;
+
+        status(
+            `完成！OBJ + MTL，找到 ${textureMap.size} 張貼圖`
+        );
+
+        scheduleRender();
+
+    }catch(error){
+
+        console.error(error);
+
+        status('載入失敗：'+error.message);
+
+    }finally{
+
+        fileInput.disabled = false;
+
+    }
+}
+
+// ====================================
+// 12. 檔案選擇與拖放
+// ====================================
+
+fileInput.addEventListener('change',e=>{
+    loadZIP(e.target.files[0]);
+    e.target.value = '';
+});
+
+const drop = document.getElementById('drop');
+
+drop.addEventListener('dragover',e=>{
+    e.preventDefault();
+    drop.classList.add('active');
+});
+
+drop.addEventListener('dragleave',()=>{
+    drop.classList.remove('active');
+});
+
+drop.addEventListener('drop',e=>{
+    e.preventDefault();
+    drop.classList.remove('active');
+
+    loadZIP(e.dataTransfer.files[0]);
+});
+
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+
+// ====================================
+// 13. WASD 移動
+// ====================================
+
+const keys = new Set();
+
+window.addEventListener('keydown',e=>{
+
+    if(['INPUT','TEXTAREA'].includes(
+        document.activeElement.tagName
+    )) return;
+
+    const key = e.key.toLowerCase();
+
+    if('wasdqe'.includes(key)){
+        keys.add(key);
+        e.preventDefault();
+        scheduleRender();
+    }
+
+});
+
+window.addEventListener('keyup',e=>{
+    keys.delete(e.key.toLowerCase());
+    scheduleRender();
+});
+
+window.addEventListener('blur',()=>{
+    keys.clear();
+});
+
+function moveCamera(delta){
+
+    if(!keys.size) return;
+
+    const speed = Math.max(
+        camera.position.distanceTo(controls.target)*0.7,
+        0.05
+    )*delta;
+
+    const forward = new THREE.Vector3()
+        .subVectors(controls.target,camera.position);
+
+    forward.y = 0;
+    forward.normalize();
+
+    const right = new THREE.Vector3()
+        .crossVectors(forward,camera.up)
+        .normalize();
+
+    const movement = new THREE.Vector3();
+
+    if(keys.has('w')) movement.add(forward);
+    if(keys.has('s')) movement.sub(forward);
+    if(keys.has('d')) movement.add(right);
+    if(keys.has('a')) movement.sub(right);
+    if(keys.has('e')) movement.y += 1;
+    if(keys.has('q')) movement.y -= 1;
+
+    if(movement.lengthSq() > 0){
+
+        movement.normalize().multiplyScalar(speed);
+
+        camera.position.add(movement);
+        controls.target.add(movement);
+
+    }
+}
+
+// ====================================
+// 14. 視角控制
+// ====================================
+
+document.getElementById('reset').onclick = ()=>{
+
+    if(!model) return;
+
+    const distance = modelSize*1.8;
+
+    camera.position.set(
+        distance,
+        distance*0.7,
+        distance
+    );
+
+    controls.target.set(0,0,0);
+
+    controls.update();
+
+    scheduleRender();
+};
+
+document.getElementById('gridBtn').onclick = ()=>{
+    grid.visible = !grid.visible;
+    scheduleRender();
+};
+
+document.getElementById('axisBtn').onclick = ()=>{
+    axes.visible = !axes.visible;
+    scheduleRender();
+};
+
+document.getElementById('fullBtn').onclick = ()=>{
+
+    if(!document.fullscreenElement){
+        document.documentElement.requestFullscreen();
+    }else{
+        document.exitFullscreen();
+    }
+
+};
+
+// ====================================
+// 15. 輕量級渲染系統
+// ====================================
+
+let rafId = null;
+let lastTime = 0;
+let fpsFrames = 0;
+let fpsStart = performance.now();
+
+function scheduleRender(){
+
+    if(rafId === null){
+        rafId = requestAnimationFrame(render);
+    }
+
+}
+
+controls.addEventListener('change',scheduleRender);
+
+function render(now){
+
+    rafId = null;
+
+    const delta = lastTime
+        ? Math.min((now-lastTime)/1000,0.05)
+        : 0.016;
+
+    lastTime = now;
+
+    // 鍵盤移動
+    moveCamera(delta);
+
+    // 阻尼更新
+    const moving = controls.update();
+
+    // 渲染
+    renderer.render(scene,camera);
+
+    fpsFrames++;
+
+    if(now-fpsStart >= 1000){
+
+        document.getElementById('fpsValue').textContent =
+            fpsFrames;
+
+        document.getElementById('calls').textContent =
+            renderer.info.render.calls;
+
+        document.getElementById('memory').textContent =
+            renderer.info.memory.geometries;
+
+        fpsFrames = 0;
+        fpsStart = now;
+
+    }
+
+    // 只有仍在移動時才繼續排程
+    if(moving || keys.size > 0){
+        scheduleRender();
+    }
+
+}
+
+// ====================================
+// 16. 視窗大小
+// ====================================
+
+window.addEventListener('resize',()=>{
+
+    camera.aspect = innerWidth/innerHeight;
+
+    camera.updateProjectionMatrix();
+
+    renderer.setSize(innerWidth,innerHeight);
+
+    scheduleRender();
+
+});
+
+scheduleRender();
+
+</script>
 </body>
 </html>
