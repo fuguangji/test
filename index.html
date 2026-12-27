@@ -327,14 +327,21 @@ function setStage(token,percent,text){
 // 串流分塊讀檔，邊讀邊回報已讀/總 MB；中途換檔案即時取消。
 async function readFileWithProgress(file,token,range,label,asText){
  const reader=file.stream().getReader();
- const chunks=[];
+ // 依 file.size 預先配置單一 buffer，chunk 直接 copy 進去；
+ // 不保留 chunks 陣列，避免原始區塊與合併 buffer 同時存在造成雙份峰值。
+ let buffer=new Uint8Array(file.size);
  let loaded=0,lastUpdate=0;
  try{
   while(true){
    checkToken(token);
    const {value,done}=await reader.read();
    if(done)break;
-   chunks.push(value);
+   if(loaded+value.byteLength>buffer.length){
+    const grown=new Uint8Array(Math.max(buffer.length*2,loaded+value.byteLength));
+    grown.set(buffer.subarray(0,loaded));
+    buffer=grown;
+   }
+   buffer.set(value,loaded);
    loaded+=value.byteLength;
    const now=performance.now();
    if(now-lastUpdate>120 || loaded>=file.size){
@@ -352,13 +359,8 @@ async function readFileWithProgress(file,token,range,label,asText){
   reader.releaseLock();
  }
  checkToken(token);
- const buffer=new Uint8Array(loaded);
- let offset=0;
- for(const chunk of chunks){
-  buffer.set(chunk,offset);
-  offset+=chunk.byteLength;
- }
- return asText?new TextDecoder().decode(buffer):buffer.buffer;
+ if(asText)return new TextDecoder().decode(buffer.subarray(0,loaded));
+ return loaded===buffer.length?buffer.buffer:buffer.slice(0,loaded).buffer;
 }
 
 // 同步 parse 無法回報真實進度：以檔案大小估算時間做漸近進度，
@@ -392,14 +394,35 @@ async function parseWithProgress(token,sizeBytes,range,label,fn){
  }
 }
 
-// 大型非 OBJ 沒有串流解析器：解析前依格式估算規模，給警告或安全停止。
+// 大型非 OBJ 沒有串流解析器：解析前依裝置記憶體預算估算峰值。
+// 峰值不只是檔案本身：讀取 buffer＋Loader 解析複製＋幾何陣列約
+// 為檔案的 3 倍（二進位）到 4 倍（文字格式，字串以 UTF-16 膨脹）。
+// 上限改依 deviceMemory 分級，不再用固定 1 GB——1 GB 檔案在
+// 4GB 裝置上峰值可達 3 GB，固定上限並不代表能安全載入。
+function memoryBudgetBytes(){
+ return Math.min(1536*1024*1024,deviceGBValue()*192*1024*1024);
+}
+
+function nonObjLimitBytes(format){
+ const text=['dae','gltf','obj'].includes(format);
+ const peakFactor=text?4:3;
+ return Math.floor(memoryBudgetBytes()/peakFactor);
+}
+
 function nonObjGuard(format,size){
  const MiB=1024*1024;
+ const limit=nonObjLimitBytes(format);
+ const limitNote='裝置記憶體預算 '+fmtMB(memoryBudgetBytes())+
+  ' MiB，'+format.toUpperCase()+' 安全上限約 '+fmtMB(limit)+' MiB';
  if(format==='stl' && size>84 && (size-84)%50===0){
   const triangles=(size-84)/50;
   if(triangles>16000000){
    return {stop:'安全停止：二進位 STL 估算約 '+triangles.toLocaleString()+
     ' 個三角面，超過目前 1,600 萬面上限；未進行解析。'};
+  }
+  if(size>limit){
+   return {stop:'安全停止：STL 達 '+fmtMB(size)+' MB（約 '+
+    triangles.toLocaleString()+' 面），'+limitNote+'；未進行解析。'};
   }
   if(triangles>3000000){
    return {warning:'STL 估算約 '+triangles.toLocaleString()+
@@ -407,33 +430,16 @@ function nonObjGuard(format,size){
   }
   return {};
  }
- if(format==='obj'){
-  // OBJ 走 JSZip/整檔文字路徑時，解壓後文字本身就是記憶體負擔；
-  // 大型 OBJ 應走串流管線，不應落回整檔文字解析。
-  if(size>256*MiB){
-   return {stop:'安全停止：OBJ 解壓後達 '+fmtMB(size)+
-    ' MB，整檔文字解析將耗用數倍記憶體；未進行解析。'};
-  }
-  if(size>128*MiB){
-   return {warning:'OBJ 解壓後達 '+fmtMB(size)+' MB，文字解析記憶體用量高'};
-  }
-  return {};
+ if(size>limit){
+  const kind=['dae','gltf','obj'].includes(format)
+   ?'文字格式整檔讀成字串，峰值約為檔案的 4 倍'
+   :'整檔讀入解析，峰值約為檔案的 3 倍';
+  return {stop:'安全停止：'+format.toUpperCase()+' 達 '+fmtMB(size)+
+   ' MB，'+kind+'，'+limitNote+'；未進行解析。'};
  }
- if(['dae','gltf'].includes(format)){
-  if(size>512*MiB){
-   return {stop:'安全停止：文字格式 '+format.toUpperCase()+' 達 '+fmtMB(size)+
-    ' MB，整檔讀成字串將耗用數倍記憶體；未進行解析。'};
-  }
-  if(size>128*MiB){
-   return {warning:'文字格式達 '+fmtMB(size)+' MB，解析記憶體用量高'};
-  }
-  return {};
- }
- if(size>1024*MiB){
-  return {stop:'安全停止：檔案達 '+fmtMB(size)+' MB，超過非 OBJ 格式 1 GB 上限；未進行解析。'};
- }
- if(size>256*MiB){
-  return {warning:'檔案達 '+fmtMB(size)+' MB，整檔讀入解析，記憶體用量約為檔案的 2–4 倍'};
+ if(size>limit/2){
+  return {warning:format.toUpperCase()+' 達 '+fmtMB(size)+' MB，'+
+   limitNote+'，解析峰值接近預算'};
  }
  return {};
 }
@@ -555,6 +561,96 @@ async function parseZipDirectory(file,token){
   if(token!==loadingToken)throw error;
   return null;
  }
+}
+
+// 中央目錄解析失敗時的安全掃描：用 fflate 串流逐一解壓所有 entry
+// 只計數不保留資料，取得每個 entry 的實際解壓量。總量或單一 entry
+// 超過預算即安全停止，絕不進 JSZip 整包解壓；通過後回傳與中央目錄
+// 相同格式的 entries，讓後續分級/選型/預算判斷照常以解壓大小為準。
+// 代價是解壓兩遍（掃描＋正式載入），換取目錄損壞時保護不失效。
+async function scanZipEntries(file,token,Unzip,UnzipInflate){
+ const budgets=zipBudgets();
+ const totalCap=budgets.streamObjBytes+budgets.streamAssetBytes;
+ const entries=[];
+ let total=0,abort=null,loaded=0,lastUpdate=0;
+ const pending=[];
+ const unzip=new Unzip(entry=>{
+  const name=norm(entry.name);
+  const dir=entry.name.endsWith('/');
+  const record={name,rawName:entry.name,compressed:0,uncompressed:0,dir};
+  entries.push(record);
+  if(entries.length>200000 && !abort){
+   abort='安全停止：ZIP entry 數量超過 200,000，疑似異常封包；未進行解壓。';
+  }
+  const cap=ext(name)==='obj'
+   ? budgets.streamObjBytes : budgets.totalUncompressed;
+  pending.push(new Promise(resolve=>{
+   entry.ondata=(err,data,final)=>{
+    if(err && !abort){
+     abort='安全停止：ZIP 串流掃描失敗（'+(err.message||err)+
+      '），可能為不支援的壓縮方式；請以 deflate 重新打包後再試。';
+    }
+    if(data && data.length){
+     record.uncompressed+=data.length;
+     if(!dir)total+=data.length;
+     if(record.uncompressed>cap && !abort){
+      abort='安全停止：ZIP 內 '+name+' 實際解壓量已超過 '+
+       fmtMB(cap)+' MiB 預算（壓縮檔僅 '+fmtMB(file.size)+
+       ' MB，中央目錄無法解析）；已中止，未進行完整解壓。';
+     }else if(total>totalCap && !abort){
+      abort='安全停止：ZIP 實際解壓總量已超過 '+fmtMB(totalCap)+
+       ' MiB 預算（壓縮檔僅 '+fmtMB(file.size)+
+       ' MB，中央目錄無法解析）；已中止，未進行完整解壓。';
+     }
+    }
+    if(final)resolve();
+   };
+  }));
+  entry.start();
+ });
+ unzip.register(UnzipInflate);
+ const reader=file.stream().getReader();
+ try{
+  while(true){
+   checkToken(token);
+   if(abort)break;
+   const {value,done}=await reader.read();
+   if(value)loaded+=value.byteLength;
+   try{
+    unzip.push(value||new Uint8Array(),done);
+   }catch(error){
+    if(!abort)abort='安全停止：ZIP 串流掃描失敗（'+
+     (error.message||error)+'）；請重新打包後再試。';
+    break;
+   }
+   const now=performance.now();
+   if(now-lastUpdate>120 || done){
+    lastUpdate=now;
+    const frac=file.size?Math.min(1,loaded/file.size):1;
+    setStage(token,3+17*frac,
+     '中央目錄無法解析，安全掃描 ZIP：已掃描解壓量 '+
+     fmtMB(total)+' MB（'+entries.length+' 個 entry，壓縮檔已讀 '+
+     Math.round(frac*100)+'%）…');
+   }
+   if(done)break;
+  }
+ }catch(error){
+  try{await reader.cancel();}catch{}
+  throw error;
+ }finally{
+  reader.releaseLock();
+ }
+ if(abort)return {stop:abort};
+ await Promise.all(pending);
+ if(abort)return {stop:abort};
+ checkToken(token);
+ return {entries,totalUncompressed:total};
+}
+
+async function scanZipStreaming(file,token){
+ const {Unzip,UnzipInflate}=await import(
+  'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+ return scanZipEntries(file,token,Unzip,UnzipInflate);
 }
 
 function ext(name){
@@ -1003,6 +1099,7 @@ let stride=1, output, outputOffset=0, triangleCursor=0;
 let outPos, outNorm, outUV, outIndex, capUnique=0, uniqueCount=0, indexCount=0;
 let dedupA, dedupP, dedupS, groups=[], groupMaterial=undefined, groupStart=0, curMaterial=null;
 let hasUV=true, hasNormals=true, skipped=0, lastProgressTri=0;
+let maxUnique=Infinity, uniqueAborted=false;
 
 function resetCounter(){
  counts={vertices:0,uvs:0,normals:0,triangles:0,corners:0};
@@ -1022,6 +1119,7 @@ function ensureUnique(need){
  if(need<=capUnique)return;
  let next=Math.max(65536,Math.ceil(capUnique*1.5));
  while(next<need)next=Math.ceil(next*1.5);
+ if(next>maxUnique)next=maxUnique;
  const p=new Float32Array(next*3); p.set(outPos.subarray(0,uniqueCount*3)); outPos=p;
  const n=new Float32Array(next*3); n.set(outNorm.subarray(0,uniqueCount*3)); outNorm=n;
  const u=new Float32Array(next*2); u.set(outUV.subarray(0,uniqueCount*2)); outUV=u;
@@ -1040,6 +1138,9 @@ function addCorner(vi,ti,ni){
  else{map=dedupS;key=vi+'/'+ti+'/'+ni;}
  let idx=map.get(key);
  if(idx!==undefined)return idx;
+ // 硬上限：去重頂點超過主執行緒依記憶體預算算出的 maxUnique 就中止
+ // 完整解析，由主執行緒降級抽稀預覽；Map 與輸出陣列不無界成長。
+ if(uniqueCount>=maxUnique){uniqueAborted=true;return 0;}
  ensureUnique(uniqueCount+1);
  idx=uniqueCount++;
  map.set(key,idx);
@@ -1062,6 +1163,7 @@ function resolveIndex(raw,count){
 }
 
 function lineParse(line){
+ if(uniqueAborted)return;
  let t=line;
  if(t && t.charCodeAt(0)<=32)t=t.trim();
  if(!t || t[0]==='#')return;
@@ -1216,13 +1318,14 @@ onmessage=e=>{
   if(m.type==='begin1'){pass=1;resetCounter();return;}
   if(m.type==='begin2'){
    pass=2;mode=m.mode;stride=m.stride||1;
+   maxUnique=m.maxUnique||Infinity;uniqueAborted=false;
    vc=0;tc=0;nc=0;triangleCursor=0;lastProgressTri=0;skipped=0;
    decoder=new TextDecoder();carry='';
    srcPos=new Float32Array(m.vertices*3);
    if(mode==='full'){
     srcUV=new Float32Array(m.uvs*2);
     srcNorm=new Float32Array(m.normals*3);
-    capUnique=Math.min(m.corners,Math.max(65536,m.uniqueEst||m.vertices));
+    capUnique=Math.min(m.corners,maxUnique,Math.max(65536,m.uniqueEst||m.vertices));
     outPos=new Float32Array(capUnique*3);
     outNorm=new Float32Array(capUnique*3);
     outUV=new Float32Array(capUnique*2);
@@ -1245,6 +1348,12 @@ onmessage=e=>{
   }
   if(m.type==='end2'){
    consume(null,true);
+   if(mode==='full' && uniqueAborted){
+    postMessage({type:'uniqueLimit',uniqueCount:uniqueCount,maxUnique:maxUnique});
+    dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
+    srcPos=srcUV=srcNorm=null;
+    return;
+   }
    if(mode==='full'){
     if(indexCount>groupStart){
      groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
@@ -1287,8 +1396,9 @@ function waitWorker(worker,type,token){
   const timer=setInterval(()=>{
    if(token!==loadingToken){cleanup();reject(cancelledError());}
   },200);
+  const types=Array.isArray(type)?type:[type];
   const onMessage=e=>{
-   if(e.data.type===type){cleanup();resolve(e.data);}
+   if(types.includes(e.data.type)){cleanup();resolve(e.data);}
    else if(e.data.type==='workerError'){cleanup();reject(new Error(e.data.message));}
   };
   const onError=e=>{cleanup();reject(new Error(e.message||'大型 OBJ Worker 發生錯誤'));};
@@ -1507,7 +1617,7 @@ async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,begin
   await streamSingleToWorker(file,worker,token,progress);
  }
  if(onReadDone)onReadDone();
- const type=beginMsg.mode==='full'?'geometryFull':'geometry';
+ const type=beginMsg.mode==='full'?['geometryFull','uniqueLimit']:'geometry';
  const geometryPromise=waitWorker(worker,type,token);
  worker.postMessage({type:'end2'});
  const result=await geometryPromise;
@@ -1674,7 +1784,7 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
     counts.corners*4+
     uniqueEst*96+
     64*1024*1024)*1.15);
-   const budget=Math.min(1536*1024*1024,deviceGB*192*1024*1024);
+   const budget=memoryBudgetBytes();
    if(counts.triangles>fullCap){
     return await runPreview('三角面 '+counts.triangles.toLocaleString()+
      ' 超過完整載入上限 '+fullCap.toLocaleString());
@@ -1683,6 +1793,13 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
     return await runPreview('索引式完整解析預估需要 '+fmtMB(estimatedBytes)+
      ' MiB，超過記憶體預算 '+fmtMB(budget)+' MiB');
    }
+   // 硬上限：uniqueEst 只是啟發式預判，接縫/UV/法線分裂多的模型
+   // 實際去重頂點可能遠超估算。依預算反推 maxUnique 傳入 Worker，
+   // 超過即中止完整解析並降級預覽，安全保證來自硬上限而非估算。
+   // 每去重頂點峰值約 176 bytes（輸出容量含擴容並存 80＋Map 96）。
+   const fixedBytes=sourceArrayBytes+counts.corners*4+64*1024*1024;
+   const maxUnique=Math.max(uniqueEst,Math.min(counts.corners,
+    Math.floor((budget/1.15-fixedBytes)/176)));
    phase='read2';
    setStage(token,18,'大檔案索引式完整串流解析：'+
     counts.triangles.toLocaleString()+' 三角面，預估記憶體 '+
@@ -1691,11 +1808,16 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
     {start:50,end:92},
     {type:'begin2',mode:'full',vertices:counts.vertices,uvs:counts.uvs,
      normals:counts.normals,triangles:counts.triangles,corners:counts.corners,
-     uniqueEst},
+     uniqueEst,maxUnique},
     isZip?{...zipOptions,collectAssets:true,
      mtlName:counted.mtllib?norm(counted.mtllib):null}:null,
     ()=>{phase='finish';});
    checkToken(token);
+   if(result.type==='uniqueLimit'){
+    return await runPreview('去重頂點超過記憶體硬上限 '+
+     result.maxUnique.toLocaleString()+'（接縫/UV/法線分裂多，估算 '+
+     uniqueEst.toLocaleString()+'）');
+   }
    setStage(token,94,'建立索引式幾何與材質…');
    const built=buildFullOBJ(result,counted.materials,result.assets,isZip);
    installModel(built.object,file.name,'OBJ（索引式完整串流）');
@@ -1737,9 +1859,19 @@ async function loadZIP(file,token){
  // 先讀中央目錄取得解壓後大小：分級、模型選擇、安全判斷都以
  // 解壓後大小為準，不被高壓縮比 ZIP 繞過。
  setStage(token,2,'讀取 ZIP 中央目錄（壓縮檔 '+fmtMB(file.size)+' MB）…');
- const directory=await parseZipDirectory(file,token);
+ let directory=await parseZipDirectory(file,token);
  checkToken(token);
  const budgets=zipBudgets();
+ if(!directory){
+  // 目錄解析失敗絕不直接進 JSZip：先串流掃描實際解壓量（小 ZIP
+  // 掃描很快，一併掃描，不留高壓縮比繞過的門檻），超預算安全
+  // 停止，通過才以掃描結果走與中央目錄相同的分級與防護。
+  setStage(token,3,'中央目錄無法解析，改串流安全掃描 ZIP 解壓量…');
+  const scanned=await scanZipStreaming(file,token);
+  checkToken(token);
+  if(scanned.stop){setStage(token,0,scanned.stop);return;}
+  directory=scanned;
+ }
 
  let chosen=null,totalUncompressed=null,assetSizes=null;
  if(directory){
@@ -1756,7 +1888,7 @@ async function loadZIP(file,token){
   (directory
    ?'，解壓後共 '+fmtMB(totalUncompressed)+' MB，模型 '+chosen.name+
     '（'+fmtMB(modelSize)+' MB）'
-   :'，中央目錄解析失敗，改用串流計數防護')+
+   :'，串流掃描解壓後共 '+fmtMB(totalUncompressed)+' MB')+
   '，採'+tierLabel(tier)+'流程…');
 
  // OBJ 且解壓後 >8 MiB：串流管線（中：計數決定；大：索引式完整）。
@@ -1773,11 +1905,6 @@ async function loadZIP(file,token){
   checkToken(token);
   if(streamed)return;
   // 中檔案計數後交回 OBJLoader：落入下方 JSZip 路徑，防護以解壓大小計。
- }else if(!directory && tierOf(file.size)!=='small'){
-  // 目錄解析失敗 fallback：維持串流檢查（輸出計數防護仍在）。
-  const streamed=await tryStreamingOBJ(file,true,token,tierOf(file.size));
-  checkToken(token);
-  if(streamed)return;
  }
 
  // JSZip 路徑：解壓前先以解壓後大小做總量與單一模型防護。
