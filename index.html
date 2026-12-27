@@ -203,14 +203,16 @@ const camera = new THREE.PerspectiveCamera(
 camera.position.set(10,10,10);
 
 const renderer = new THREE.WebGLRenderer({
- antialias:false,
+ antialias:true,
  alpha:false,
- powerPreference:'low-power',
+ powerPreference:'high-performance',
  stencil:false,
  depth:true
 });
 
-renderer.setPixelRatio(1);
+// 顯示品質不主動降級：依裝置像素比渲染（上限 2，超過肉眼難辨但
+// GPU 負擔陡增）；大型模型可能因此卡頓，這是使用者要求的取捨。
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
 renderer.setSize(innerWidth,innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = false;
@@ -247,7 +249,7 @@ scene.add(ambientLight);
 const light = new THREE.DirectionalLight(0xffffff,2);
 light.position.set(10,20,10);
 light.castShadow = true;
-light.shadow.mapSize.set(1024,1024);
+light.shadow.mapSize.set(2048,2048);
 light.shadow.bias = -0.00015;
 light.shadow.normalBias = 0.02;
 light.shadow.camera.near = 0.1;
@@ -397,8 +399,8 @@ async function parseWithProgress(token,sizeBytes,range,label,fn){
 // 大型非 OBJ 沒有串流解析器：解析前依裝置記憶體預算估算峰值。
 // 峰值不只是檔案本身：讀取 buffer＋Loader 解析複製＋幾何陣列約
 // 為檔案的 3 倍（二進位）到 4 倍（文字格式，字串以 UTF-16 膨脹）。
-// 上限改依 deviceMemory 分級，不再用固定 1 GB——1 GB 檔案在
-// 4GB 裝置上峰值可達 3 GB，固定上限並不代表能安全載入。
+// 建議上限依 deviceMemory 分級；超限只警告不停止（使用者要求
+// 不有損、寧可卡住），僅極端大小保留安全停止防分頁必崩。
 function memoryBudgetBytes(){
  return Math.min(1536*1024*1024,deviceGBValue()*192*1024*1024);
 }
@@ -413,29 +415,35 @@ function nonObjGuard(format,size){
  const MiB=1024*1024;
  const limit=nonObjLimitBytes(format);
  const limitNote='裝置記憶體預算 '+fmtMB(memoryBudgetBytes())+
-  ' MiB，'+format.toUpperCase()+' 安全上限約 '+fmtMB(limit)+' MiB';
+  ' MiB，'+format.toUpperCase()+' 建議上限約 '+fmtMB(limit)+' MiB';
+ // 使用者要求不有損、寧可卡住：超預算改警告後仍完整載入，
+ // 只保留極端上限（建議上限 4 倍）防明顯惡意大小造成分頁必崩。
+ const extreme=limit*4;
  if(format==='stl' && size>84 && (size-84)%50===0){
   const triangles=(size-84)/50;
-  if(triangles>16000000){
-   return {stop:'安全停止：二進位 STL 估算約 '+triangles.toLocaleString()+
-    ' 個三角面，超過目前 1,600 萬面上限；未進行解析。'};
-  }
-  if(size>limit){
+  if(size>extreme){
    return {stop:'安全停止：STL 達 '+fmtMB(size)+' MB（約 '+
-    triangles.toLocaleString()+' 面），'+limitNote+'；未進行解析。'};
+    triangles.toLocaleString()+' 面），超過極端上限 '+
+    fmtMB(extreme)+' MiB，解析峰值必然使分頁崩潰；未進行解析。'};
   }
-  if(triangles>3000000){
-   return {warning:'STL 估算約 '+triangles.toLocaleString()+
-    ' 個三角面，非索引格式記憶體用量高，載入與渲染可能緩慢'};
+  if(size>limit || triangles>3000000){
+   return {warning:'STL 約 '+triangles.toLocaleString()+
+    ' 個三角面、'+fmtMB(size)+' MB，'+limitNote+
+    '，非索引格式記憶體用量高，仍完整載入，可能卡頓或記憶體不足'};
   }
   return {};
+ }
+ if(size>extreme){
+  return {stop:'安全停止：'+format.toUpperCase()+' 達 '+fmtMB(size)+
+   ' MB，超過極端上限 '+fmtMB(extreme)+' MiB，'+limitNote+
+   '；未進行解析。'};
  }
  if(size>limit){
   const kind=['dae','gltf','obj'].includes(format)
    ?'文字格式整檔讀成字串，峰值約為檔案的 4 倍'
    :'整檔讀入解析，峰值約為檔案的 3 倍';
-  return {stop:'安全停止：'+format.toUpperCase()+' 達 '+fmtMB(size)+
-   ' MB，'+kind+'，'+limitNote+'；未進行解析。'};
+  return {warning:format.toUpperCase()+' 達 '+fmtMB(size)+' MB，'+kind+'，'+
+   limitNote+'，仍完整載入，可能卡頓或記憶體不足'};
  }
  if(size>limit/2){
   return {warning:format.toUpperCase()+' 達 '+fmtMB(size)+' MB，'+
@@ -465,7 +473,7 @@ function zipBudgets(){
  return {
   totalUncompressed: gb<=2?512*MiB:gb<=4?1024*MiB:2048*MiB,
   streamObjBytes: gb<=2?1024*MiB:gb<=4?2048*MiB:4096*MiB,
-  streamAssetBytes: 256*MiB
+  streamAssetBytes: gb<=2?256*MiB:gb<=4?512*MiB:1024*MiB
  };
 }
 
@@ -1083,23 +1091,22 @@ async function parseModel(
 }
 
 // ==========================================
-// 7.5 OBJ 串流管線（中檔案計數/預覽＋大檔案索引式完整解析）
+// 7.5 OBJ 串流管線（索引式完整解析，不做有損降級）
 // ==========================================
 
-// Worker 兩遍串流：第一遍計數 v/vt/vn/三角面/usemtl，第二遍依模式輸出。
-// - preview：stride 抽稀有損預覽（中檔案超門檻、或大檔案超上限時的 fallback）。
-// - full：索引式完整幾何，v/vt/vn 組合雜湊去重，usemtl 切 geometry groups，
-//   保留 UV/法線；主執行緒再套 MTL（ZIP）或預設材質（單檔）。
+// Worker 兩遍串流：第一遍計數 v/vt/vn/三角面/usemtl，第二遍輸出
+// 索引式完整幾何，v/vt/vn 組合雜湊去重，usemtl 切 geometry groups，
+// 保留 UV/法線；主執行緒再套 MTL（ZIP）或預設材質（單檔）。
+// 使用者要求不要有損顯示：沒有抽稀預覽路徑，超預算只警告仍完整解析。
 
 const objWorkerSource = `
-let decoder, carry='', pass=0, mode='preview';
+let decoder, carry='', pass=0;
 let counts, materials=[], materialSet=new Set(), mtllib=null;
 let srcPos, srcUV, srcNorm, vc=0, tc=0, nc=0;
-let stride=1, output, outputOffset=0, triangleCursor=0;
+let triangleCursor=0;
 let outPos, outNorm, outUV, outIndex, capUnique=0, uniqueCount=0, indexCount=0;
 let dedupA, dedupP, dedupS, groups=[], groupMaterial=undefined, groupStart=0, curMaterial=null;
 let hasUV=true, hasNormals=true, skipped=0, lastProgressTri=0;
-let maxUnique=Infinity, uniqueAborted=false;
 
 function resetCounter(){
  counts={vertices:0,uvs:0,normals:0,triangles:0,corners:0};
@@ -1119,7 +1126,6 @@ function ensureUnique(need){
  if(need<=capUnique)return;
  let next=Math.max(65536,Math.ceil(capUnique*1.5));
  while(next<need)next=Math.ceil(next*1.5);
- if(next>maxUnique)next=maxUnique;
  const p=new Float32Array(next*3); p.set(outPos.subarray(0,uniqueCount*3)); outPos=p;
  const n=new Float32Array(next*3); n.set(outNorm.subarray(0,uniqueCount*3)); outNorm=n;
  const u=new Float32Array(next*2); u.set(outUV.subarray(0,uniqueCount*2)); outUV=u;
@@ -1138,9 +1144,7 @@ function addCorner(vi,ti,ni){
  else{map=dedupS;key=vi+'/'+ti+'/'+ni;}
  let idx=map.get(key);
  if(idx!==undefined)return idx;
- // 硬上限：去重頂點超過主執行緒依記憶體預算算出的 maxUnique 就中止
- // 完整解析，由主執行緒降級抽稀預覽；Map 與輸出陣列不無界成長。
- if(uniqueCount>=maxUnique){uniqueAborted=true;return 0;}
+ // 不設去重硬上限：寧可慢/吃記憶體，也不中止降級成有損顯示。
  ensureUnique(uniqueCount+1);
  idx=uniqueCount++;
  map.set(key,idx);
@@ -1163,7 +1167,6 @@ function resolveIndex(raw,count){
 }
 
 function lineParse(line){
- if(uniqueAborted)return;
  let t=line;
  if(t && t.charCodeAt(0)<=32)t=t.trim();
  if(!t || t[0]==='#')return;
@@ -1183,7 +1186,6 @@ function lineParse(line){
  }
  if(c0==='v' && c1==='t' && (t[2]===' '||t[2]==='\t')){
   if(pass===1){counts.uvs++;return;}
-  if(mode==='preview'){tc++;return;}
   const a=fastSplit(t);
   const i=tc++*2;
   if(i+1<srcUV.length){
@@ -1194,7 +1196,6 @@ function lineParse(line){
  }
  if(c0==='v' && c1==='n' && (t[2]===' '||t[2]==='\t')){
   if(pass===1){counts.normals++;return;}
-  if(mode==='preview'){nc++;return;}
   const a=fastSplit(t);
   const i=nc++*3;
   if(i+2<srcNorm.length){
@@ -1233,32 +1234,7 @@ function lineParse(line){
   return;
  }
 
- if(mode==='preview'){
-  const ids=a.map(x=>resolveIndex(x.split('/')[0],vc));
-  for(let j=1;j<ids.length-1;j++){
-   if(triangleCursor%stride===0){
-    const tri=[ids[0],ids[j],ids[j+1]];
-    // 任一索引越界就跳過整個三角面，避免輸出頂點錯位。
-    let valid=true;
-    for(const id of tri){
-     if(id<0 || id>=vc){valid=false;break;}
-    }
-    if(valid){
-     for(const id of tri){
-      const p=id*3;
-      output[outputOffset++]=srcPos[p];
-      output[outputOffset++]=srcPos[p+1];
-      output[outputOffset++]=srcPos[p+2];
-     }
-    }else skipped++;
-   }
-   triangleCursor++;
-  }
-  maybeProgress();
-  return;
- }
-
- // full：解析 v/vt/vn 組合，扇形三角化，索引式輸出。
+ // 解析 v/vt/vn 組合，扇形三角化，索引式完整輸出。
  let fv=0,ft=0,fn=0,pv=0,pt=0,pn=0;
  for(let j=0;j<a.length;j++){
   const x=a[j];
@@ -1317,27 +1293,21 @@ onmessage=e=>{
  try{
   if(m.type==='begin1'){pass=1;resetCounter();return;}
   if(m.type==='begin2'){
-   pass=2;mode=m.mode;stride=m.stride||1;
-   maxUnique=m.maxUnique||Infinity;uniqueAborted=false;
+   pass=2;
    vc=0;tc=0;nc=0;triangleCursor=0;lastProgressTri=0;skipped=0;
    decoder=new TextDecoder();carry='';
    srcPos=new Float32Array(m.vertices*3);
-   if(mode==='full'){
-    srcUV=new Float32Array(m.uvs*2);
-    srcNorm=new Float32Array(m.normals*3);
-    capUnique=Math.min(m.corners,maxUnique,Math.max(65536,m.uniqueEst||m.vertices));
-    outPos=new Float32Array(capUnique*3);
-    outNorm=new Float32Array(capUnique*3);
-    outUV=new Float32Array(capUnique*2);
-    outIndex=new Uint32Array(m.corners);
-    uniqueCount=0;indexCount=0;
-    dedupA=new Map();dedupP=new Map();dedupS=new Map();
-    groups=[];groupMaterial=undefined;groupStart=0;curMaterial=null;
-    hasUV=true;hasNormals=true;
-   }else{
-    output=new Float32Array(Math.ceil(m.triangles/stride)*9);
-    outputOffset=0;
-   }
+   srcUV=new Float32Array(m.uvs*2);
+   srcNorm=new Float32Array(m.normals*3);
+   capUnique=Math.min(m.corners,Math.max(65536,m.uniqueEst||m.vertices));
+   outPos=new Float32Array(capUnique*3);
+   outNorm=new Float32Array(capUnique*3);
+   outUV=new Float32Array(capUnique*2);
+   outIndex=new Uint32Array(m.corners);
+   uniqueCount=0;indexCount=0;
+   dedupA=new Map();dedupP=new Map();dedupS=new Map();
+   groups=[];groupMaterial=undefined;groupStart=0;curMaterial=null;
+   hasUV=true;hasNormals=true;
    return;
   }
   if(m.type==='chunk'){consume(new Uint8Array(m.buffer),false);return;}
@@ -1348,33 +1318,20 @@ onmessage=e=>{
   }
   if(m.type==='end2'){
    consume(null,true);
-   if(mode==='full' && uniqueAborted){
-    postMessage({type:'uniqueLimit',uniqueCount:uniqueCount,maxUnique:maxUnique});
-    dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
-    srcPos=srcUV=srcNorm=null;
-    return;
+   if(indexCount>groupStart){
+    groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
    }
-   if(mode==='full'){
-    if(indexCount>groupStart){
-     groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
-    }
-    // 直接 transfer 原始 buffer（容量可能大於有效長度），主執行緒以
-    // 有效長度建 view；避免 .slice() 複製造成的峰值記憶體翻倍。
-    postMessage({
-     type:'geometryFull',
-     position:outPos.buffer,normal:outNorm.buffer,
-     uv:outUV.buffer,index:outIndex.buffer,
-     vertices:uniqueCount,indexCount:indexCount,
-     triangles:indexCount/3,groups:groups,
-     hasUV:hasUV,hasNormals:hasNormals,skipped:skipped
-    },[outPos.buffer,outNorm.buffer,outUV.buffer,outIndex.buffer]);
-    dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
-   }else{
-    postMessage({type:'geometry',buffer:output.buffer,
-     vertexCount:outputOffset/3,
-     triangles:outputOffset/9,skipped:skipped},[output.buffer]);
-    output=null;
-   }
+   // 直接 transfer 原始 buffer（容量可能大於有效長度），主執行緒以
+   // 有效長度建 view；避免 .slice() 複製造成的峰值記憶體翻倍。
+   postMessage({
+    type:'geometryFull',
+    position:outPos.buffer,normal:outNorm.buffer,
+    uv:outUV.buffer,index:outIndex.buffer,
+    vertices:uniqueCount,indexCount:indexCount,
+    triangles:indexCount/3,groups:groups,
+    hasUV:hasUV,hasNormals:hasNormals,uvCount:tc,normalCount:nc,skipped:skipped
+   },[outPos.buffer,outNorm.buffer,outUV.buffer,outIndex.buffer]);
+   dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
    srcPos=srcUV=srcNorm=null;
   }
  }catch(error){
@@ -1452,23 +1409,22 @@ async function streamSingleToWorker(file,worker,token,progress){
  }finally{reader.releaseLock();}
 }
 
-// .mtl 文字（上限 8 MiB）與貼圖 Blob（總量上限 64 MiB）供大檔案套材質。
 // 串流解壓 ZIP：目標 OBJ（中央目錄預選，targetName 指定）餵 Worker；
-// collectAssets 時順便收集 .mtl 文字（上限 8 MiB）與貼圖 Blob
-// （總量上限 64 MiB）。實際解壓輸出 bytes 全程計數，超過預算即中止，
-// 防中央目錄造假的 zip bomb；已知大小的資產超限直接不啟動解壓。
+// collectAssets 時順便收集全部 .mtl 文字與貼圖 Blob，不設收集上限
+// 丟材質（有損）；只受資產總解壓預算約束，超預算整體安全停止並
+// 說明，不部分載入成無貼圖模型。實際解壓輸出 bytes 全程計數，
+// 防中央目錄造假的 zip bomb。
 async function streamZipOBJToWorker(file,worker,token,progress,options={}){
  const {Unzip,UnzipInflate}=await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
  const budgets=zipBudgets();
  const maxObjBytes=options.maxObjBytes||budgets.streamObjBytes;
  const maxAssetBytes=options.maxAssetBytes||budgets.streamAssetBytes;
- const assetSizes=options.assetSizes||null;
  const reader=file.stream().getReader();
  let found=false,completed=false,loaded=0;
  let objBytes=0,assetBytes=0,abortError=null;
  let mtlText=null,mtlBytes=0,mtlStarted=false;
  const textures=new Map();
- let textureBytes=0,skippedTextures=0;
+ let textureBytes=0;
  const pending=[];
  let resolveEntry,rejectEntry;
  const entryDone=new Promise((resolve,reject)=>{resolveEntry=resolve;rejectEntry=reject;});
@@ -1485,8 +1441,6 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
  const unzip=new Unzip(entry=>{
   const entryName=norm(entry.name);
   const entryExt=ext(entryName.toLowerCase());
-  const knownSize=assetSizes && assetSizes.has(entryName)
-   ? assetSizes.get(entryName) : null;
   const isTarget=options.targetName
    ? entryName===options.targetName
    : entryName.toLowerCase().endsWith('.obj');
@@ -1518,17 +1472,14 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
     entryName===options.mtlName ||
     entryName.split('/').pop()===options.mtlName.split('/').pop();
    if(!wantMtl)return;
-   if(knownSize!==null && knownSize>8*1024*1024)return;
    mtlStarted=true;
    const parts=[];
    entry.ondata=(err,data,final)=>{
     if(err)return;
     if(data && data.length){
      countAsset(data.length);
-     if(mtlBytes<8*1024*1024){
-      parts.push(data.slice());
-      mtlBytes+=data.length;
-     }
+     parts.push(data.slice());
+     mtlBytes+=data.length;
     }
     if(final){
      const all=new Uint8Array(mtlBytes);
@@ -1541,10 +1492,6 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
    return;
   }
   if(imageExts.includes(entryExt)){
-   if(knownSize!==null && textureBytes+knownSize>64*1024*1024){
-    skippedTextures++;
-    return;
-   }
    const parts=[];
    let size=0;
    const done=new Promise(resolve=>{
@@ -1552,13 +1499,11 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
      if(!err && data && data.length){
       size+=data.length;
       countAsset(data.length);
-      if(textureBytes+size<=64*1024*1024)parts.push(data.slice());
+      parts.push(data.slice());
      }
      if(final){
-      if(parts.length && textureBytes+size<=64*1024*1024){
-       textureBytes+=size;
-       textures.set(entryName,new Blob(parts));
-      }else skippedTextures++;
+      textureBytes+=size;
+      textures.set(entryName,new Blob(parts));
       resolve();
      }
     };
@@ -1584,16 +1529,16 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
   throw error;
  }finally{reader.releaseLock();}
  if(abortError)throw abortError;
- if(!found)return {found:false,mtlText:null,textures,skippedTextures,objBytes};
+ if(!found)return {found:false,mtlText:null,textures,objBytes};
  await entryDone;
  await Promise.all(pending);
  if(abortError)throw abortError;
- return {found:true,mtlText,textures,skippedTextures,objBytes};
+ return {found:true,mtlText,textures,objBytes};
 }
 
 async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
  worker.postMessage({type:'begin1'});
- let assets={found:true,mtlText:null,textures:new Map(),skippedTextures:0};
+ let assets={found:true,mtlText:null,textures:new Map()};
  if(isZip){
   assets=await streamZipOBJToWorker(file,worker,token,progress,
    {...zipOptions,collectAssets:false});
@@ -1609,7 +1554,7 @@ async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
 
 async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,beginMsg,zipOptions,onReadDone){
  worker.postMessage(beginMsg);
- let assets={found:true,mtlText:null,textures:new Map(),skippedTextures:0};
+ let assets={found:true,mtlText:null,textures:new Map()};
  if(isZip){
   assets=await streamZipOBJToWorker(file,worker,token,progress,zipOptions);
   if(!assets.found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
@@ -1617,7 +1562,7 @@ async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,begin
   await streamSingleToWorker(file,worker,token,progress);
  }
  if(onReadDone)onReadDone();
- const type=beginMsg.mode==='full'?['geometryFull','uniqueLimit']:'geometry';
+ const type='geometryFull';
  const geometryPromise=waitWorker(worker,type,token);
  worker.postMessage({type:'end2'});
  const result=await geometryPromise;
@@ -1643,12 +1588,13 @@ function buildFullOBJ(result,materialNames,assets,isZip){
  geometry.setAttribute('position',
   new THREE.BufferAttribute(
    new Float32Array(result.position,0,result.vertices*3),3));
- if(result.hasUV){
+ // 部分角缺 UV/法線時仍保留整組屬性（缺失處為零），不整組丟棄。
+ if(result.uvCount>0){
   geometry.setAttribute('uv',
    new THREE.BufferAttribute(
     new Float32Array(result.uv,0,result.vertices*2),2));
  }
- if(result.hasNormals){
+ if(result.normalCount>0){
   geometry.setAttribute('normal',
    new THREE.BufferAttribute(
     new Float32Array(result.normal,0,result.vertices*3),3));
@@ -1696,10 +1642,10 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
  const {worker,url}=createOBJWorker();
  const deviceMemory=navigator.deviceMemory;
  const deviceGB=Number(deviceMemory)||4;
- const previewTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
- // 大檔案完整載入上限：deviceMemory>=4 至少 300 萬面（已知裝置給 600 萬），
- // 未知裝置（Safari 等）保守給 300 萬，低記憶裝置較低並保留抽稀 fallback。
- const fullCap=deviceMemory===undefined?3000000
+ // 中檔案交回 OBJLoader 的快速門檻（超過改索引式完整串流，不抽稀）。
+ const objLoaderTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
+ // 面數警告門檻：超過只警告可能卡頓，仍完整解析，不降級。
+ const warnCap=deviceMemory===undefined?3000000
   :deviceGB<=2?1000000:deviceGB<4?2000000:6000000;
  let phase='count';
  let totalTriangles=0;
@@ -1718,8 +1664,7 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
  worker.addEventListener('message',onWorkerProgress);
  try{
   const zipOptions=isZip?{
-   targetName:zipInfo?zipInfo.targetName:null,
-   assetSizes:zipInfo?zipInfo.assetSizes:null
+   targetName:zipInfo?zipInfo.targetName:null
   }:null;
   setStage(token,3,'串流掃描 OBJ，估算幾何規模（'+fmtMB(file.size)+' MB）…');
   const counted=await streamOBJPass(file,worker,isZip,token,progress1,zipOptions);
@@ -1731,118 +1676,75 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
    counts.triangles.toLocaleString()+' 三角面、'+counted.materials.length+' 種材質');
 
   const sourceBytes=counts.vertices*12;
-  const sourceBudget=Math.min(256*1024*1024,deviceGB*64*1024*1024);
 
-  const runPreview=async reason=>{
-   if(sourceBytes>sourceBudget){
-    setStage(token,0,'安全停止：僅 OBJ 頂點暫存就預估需要 '+
-     fmtMB(sourceBytes)+' MiB，超過目前安全預算；未進行完整解析。');
-    return true;
-   }
-   const stride=Math.max(1,Math.ceil(counts.triangles/previewTarget));
-   phase='read2';
-   setStage(token,18,reason+'，串流載入有損預覽（約保留 '+
-    (100/stride).toFixed(1)+'% 面片）…');
-   const result=await streamOBJPass2(file,worker,isZip,token,progress2,
-    {start:50,end:92},
-    {type:'begin2',mode:'preview',vertices:counts.vertices,
-     triangles:counts.triangles,stride},
-    isZip?{...zipOptions,collectAssets:false}:null,
-    ()=>{phase='finish';});
-   checkToken(token);
-   setStage(token,94,'建立預覽幾何…');
-   const geometry=new THREE.BufferGeometry();
-   geometry.setAttribute('position',
-    new THREE.BufferAttribute(
-     new Float32Array(result.buffer,0,result.vertexCount*3),3));
-   geometry.computeVertexNormals();
-   const mesh=new THREE.Mesh(geometry,defaultMaterial(0));
-   const group=new THREE.Group();
-   group.add(mesh);
-   installModel(group,file.name,'OBJ（串流有損預覽）');
-   setStage(token,100,'有損預覽載入完成：保留 '+
-    result.triangles.toLocaleString()+' / '+counts.triangles.toLocaleString()+
-    ' 個三角面；UV、MTL 與貼圖未載入。');
-   return true;
-  };
-
-  if(tier==='large'){
-   // 峰值記憶體估算（不是最終幾何大小）：來源陣列＋輸出容量
-   // （含一次 1.5 倍擴容時新舊陣列並存）＋索引＋去重 Map＋
-   // 串流文字暫存，最後乘安全係數。uniqueEst 以 v/vt/vn 最大者
-   // 的 1.5 倍為去重頂點上限啟發式（接縫多的模型可能更高，
-   // 由擴容與安全係數吸收；Worker 初始容量即 uniqueEst）。
-   const uniqueEst=Math.min(counts.corners,Math.max(65536,
-    Math.ceil(Math.max(counts.vertices,counts.uvs,counts.normals)*1.5)));
-   const sourceArrayBytes=
-    counts.vertices*12+counts.uvs*8+counts.normals*12;
-   const outputCapacityBytes=uniqueEst*(12+12+8);
-   const growthPeakBytes=Math.ceil(outputCapacityBytes*1.5);
-   const estimatedBytes=Math.ceil((
-    sourceArrayBytes+
-    outputCapacityBytes+growthPeakBytes+
-    counts.corners*4+
-    uniqueEst*96+
-    64*1024*1024)*1.15);
-   const budget=memoryBudgetBytes();
-   if(counts.triangles>fullCap){
-    return await runPreview('三角面 '+counts.triangles.toLocaleString()+
-     ' 超過完整載入上限 '+fullCap.toLocaleString());
-   }
-   if(estimatedBytes>budget){
-    return await runPreview('索引式完整解析預估需要 '+fmtMB(estimatedBytes)+
-     ' MiB，超過記憶體預算 '+fmtMB(budget)+' MiB');
-   }
-   // 硬上限：uniqueEst 只是啟發式預判，接縫/UV/法線分裂多的模型
-   // 實際去重頂點可能遠超估算。依預算反推 maxUnique 傳入 Worker，
-   // 超過即中止完整解析並降級預覽，安全保證來自硬上限而非估算。
-   // 每去重頂點峰值約 176 bytes（輸出容量含擴容並存 80＋Map 96）。
-   const fixedBytes=sourceArrayBytes+counts.corners*4+64*1024*1024;
-   const maxUnique=Math.max(uniqueEst,Math.min(counts.corners,
-    Math.floor((budget/1.15-fixedBytes)/176)));
-   phase='read2';
-   setStage(token,18,'大檔案索引式完整串流解析：'+
-    counts.triangles.toLocaleString()+' 三角面，預估記憶體 '+
-    fmtMB(estimatedBytes)+' MiB…');
-   const result=await streamOBJPass2(file,worker,isZip,token,progress2,
-    {start:50,end:92},
-    {type:'begin2',mode:'full',vertices:counts.vertices,uvs:counts.uvs,
-     normals:counts.normals,triangles:counts.triangles,corners:counts.corners,
-     uniqueEst,maxUnique},
-    isZip?{...zipOptions,collectAssets:true,
-     mtlName:counted.mtllib?norm(counted.mtllib):null}:null,
-    ()=>{phase='finish';});
-   checkToken(token);
-   if(result.type==='uniqueLimit'){
-    return await runPreview('去重頂點超過記憶體硬上限 '+
-     result.maxUnique.toLocaleString()+'（接縫/UV/法線分裂多，估算 '+
-     uniqueEst.toLocaleString()+'）');
-   }
-   setStage(token,94,'建立索引式幾何與材質…');
-   const built=buildFullOBJ(result,counted.materials,result.assets,isZip);
-   installModel(built.object,file.name,'OBJ（索引式完整串流）');
-   let note='完整載入完成：'+result.triangles.toLocaleString()+' 個三角面、'+
-    result.vertices.toLocaleString()+' 個去重頂點、'+
-    counted.materials.length+' 種材質';
-   note+=result.hasUV?'，UV 保留':'，無完整 UV';
-   note+=result.hasNormals?'，原始法線保留':'，法線重新計算';
-   if(built.usedMTL)note+='，已套用 ZIP 內 MTL';
-   else if(isZip)note+='，ZIP 內無可用 MTL，依 usemtl 名稱給預設材質';
-   else note+='，單檔 OBJ 無外部 MTL，依 usemtl 名稱給預設材質';
-   if(result.assets && result.assets.skippedTextures){
-    note+='；'+result.assets.skippedTextures+' 張貼圖超過收集上限未載入';
-   }
-   if(result.skipped)note+='；跳過 '+result.skipped.toLocaleString()+' 個索引異常三角面';
-   setStage(token,100,note);
-   return true;
+  // 中檔案門檻內交回 OBJLoader 完整載入（較快，MTL 由一般路徑處理）；
+  // 超過門檻改索引式完整串流，與大檔案相同管線，不抽稀。
+  if(tier!=='large'){
+   const predictedFullBytes=counts.triangles*96;
+   const needsStreaming=counts.triangles>objLoaderTarget ||
+    sourceBytes+predictedFullBytes>256*1024*1024;
+   if(!needsStreaming)return false;
   }
 
-  // 中檔案：維持既有方案——門檻內交回 OBJLoader 完整載入，超過抽稀預覽。
-  const predictedFullBytes=counts.triangles*96;
-  const isLarge=counts.triangles>previewTarget ||
-   sourceBytes+predictedFullBytes>256*1024*1024;
-  if(!isLarge)return false;
-  return await runPreview('模型超出中檔案安全預算');
+  // 峰值記憶體估算（不是最終幾何大小）：來源陣列＋輸出容量
+  // （含一次 1.5 倍擴容時新舊陣列並存）＋索引＋去重 Map＋
+  // 串流文字暫存，最後乘安全係數。估算只作警告顯示，不中止、
+  // 不降級——使用者要求寧可卡住也不能有損。
+  const uniqueEst=Math.min(counts.corners,Math.max(65536,
+   Math.ceil(Math.max(counts.vertices,counts.uvs,counts.normals)*1.5)));
+  const sourceArrayBytes=
+   counts.vertices*12+counts.uvs*8+counts.normals*12;
+  const outputCapacityBytes=uniqueEst*(12+12+8);
+  const growthPeakBytes=Math.ceil(outputCapacityBytes*1.5);
+  const estimatedBytes=Math.ceil((
+   sourceArrayBytes+
+   outputCapacityBytes+growthPeakBytes+
+   counts.corners*4+
+   uniqueEst*96+
+   64*1024*1024)*1.15);
+  const budget=memoryBudgetBytes();
+  const warnings=[];
+  if(counts.triangles>warnCap){
+   warnings.push('三角面 '+counts.triangles.toLocaleString()+
+    ' 超過建議上限 '+warnCap.toLocaleString());
+  }
+  if(estimatedBytes>budget){
+   warnings.push('預估記憶體峰值 '+fmtMB(estimatedBytes)+
+    ' MiB 超過裝置預算 '+fmtMB(budget)+' MiB');
+  }
+  const warningText=warnings.length
+   ? '警告：'+warnings.join('；')+'，仍完整載入，可能卡頓或記憶體不足。'
+   : '';
+  phase='read2';
+  setStage(token,18,(tier==='large'?'大檔案':'中檔案超門檻')+
+   '索引式完整串流解析：'+counts.triangles.toLocaleString()+
+   ' 三角面，預估記憶體 '+fmtMB(estimatedBytes)+' MiB。'+warningText);
+  const result=await streamOBJPass2(file,worker,isZip,token,progress2,
+   {start:50,end:92},
+   {type:'begin2',vertices:counts.vertices,uvs:counts.uvs,
+    normals:counts.normals,triangles:counts.triangles,corners:counts.corners,
+    uniqueEst},
+   isZip?{...zipOptions,collectAssets:true,
+    mtlName:counted.mtllib?norm(counted.mtllib):null}:null,
+   ()=>{phase='finish';});
+  checkToken(token);
+  setStage(token,94,'建立索引式幾何與材質…');
+  const built=buildFullOBJ(result,counted.materials,result.assets,isZip);
+  installModel(built.object,file.name,'OBJ（索引式完整串流）');
+  let note='完整載入完成：'+result.triangles.toLocaleString()+' 個三角面、'+
+   result.vertices.toLocaleString()+' 個去重頂點、'+
+   counted.materials.length+' 種材質';
+  note+=result.hasUV?'，UV 保留'
+   :result.uvCount>0?'，UV 部分缺失（缺失處為零，原始 UV 保留）':'，模型無 UV';
+  note+=result.hasNormals?'，原始法線保留'
+   :result.normalCount>0?'，法線部分缺失（缺失處為零，原始法線保留）':'，法線重新計算';
+  if(built.usedMTL)note+='，已套用 ZIP 內 MTL 與貼圖';
+  else if(isZip)note+='，ZIP 內無可用 MTL，依 usemtl 名稱給預設材質';
+  else note+='，單檔 OBJ 無外部 MTL，依 usemtl 名稱給預設材質';
+  if(result.skipped)note+='；跳過 '+result.skipped.toLocaleString()+' 個索引異常三角面';
+  if(warningText)note+='（'+warningText+'）';
+  setStage(token,100,note);
+  return true;
  }finally{
   worker.removeEventListener('message',onWorkerProgress);
   worker.terminate();
@@ -1873,11 +1775,10 @@ async function loadZIP(file,token){
   directory=scanned;
  }
 
- let chosen=null,totalUncompressed=null,assetSizes=null;
+ let chosen=null,totalUncompressed=null;
  if(directory){
   totalUncompressed=directory.totalUncompressed;
   chosen=pickModelCandidate(directory.entries);
-  assetSizes=new Map(directory.entries.map(e=>[e.name,e.uncompressed]));
   if(!chosen)throw new Error('ZIP 中找不到支援的模型');
  }
 
@@ -1900,7 +1801,7 @@ async function loadZIP(file,token){
    return;
   }
   const streamed=await tryStreamingOBJ(file,true,token,tier,{
-   targetName:chosen.name,assetSizes
+   targetName:chosen.name
   });
   checkToken(token);
   if(streamed)return;
@@ -2001,6 +1902,23 @@ function installModel(object,name,format){
  zipEntries.clear();
 
  currentModel = object;
+
+ // 貼圖各向異性拉到裝置上限，避免斜角貼圖糊化（顯示品質不降級）。
+ const maxAniso=renderer.capabilities.getMaxAnisotropy();
+ object.traverse(child=>{
+  if(!child.isMesh)return;
+  const mats=Array.isArray(child.material)?child.material:[child.material];
+  for(const mat of mats){
+   if(!mat)continue;
+   for(const key of Object.keys(mat)){
+    const value=mat[key];
+    if(value && value.isTexture && value.anisotropy<maxAniso){
+     value.anisotropy=maxAniso;
+     value.needsUpdate=true;
+    }
+   }
+  }
+ });
 
  let vertices = 0;
  let faces = 0;
