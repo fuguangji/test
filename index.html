@@ -129,7 +129,7 @@ input[type=checkbox]{display:inline-block;accent-color:#69bfff;vertical-align:mi
   Mesh：<span id="meshes">0</span><br>
   材質：<span id="materials">0</span><br>
   Draw Calls：<span id="calls">0</span><br>
-  GPU 幾何：<span id="memory">0</span>
+  GPU 幾何數量：<span id="memory">0</span>
  </div>
 
  <div id="progress"><div id="bar"></div></div>
@@ -407,6 +407,18 @@ function nonObjGuard(format,size){
   }
   return {};
  }
+ if(format==='obj'){
+  // OBJ 走 JSZip/整檔文字路徑時，解壓後文字本身就是記憶體負擔；
+  // 大型 OBJ 應走串流管線，不應落回整檔文字解析。
+  if(size>256*MiB){
+   return {stop:'安全停止：OBJ 解壓後達 '+fmtMB(size)+
+    ' MB，整檔文字解析將耗用數倍記憶體；未進行解析。'};
+  }
+  if(size>128*MiB){
+   return {warning:'OBJ 解壓後達 '+fmtMB(size)+' MB，文字解析記憶體用量高'};
+  }
+  return {};
+ }
  if(['dae','gltf'].includes(format)){
   if(size>512*MiB){
    return {stop:'安全停止：文字格式 '+format.toUpperCase()+' 達 '+fmtMB(size)+
@@ -424,6 +436,125 @@ function nonObjGuard(format,size){
   return {warning:'檔案達 '+fmtMB(size)+' MB，整檔讀入解析，記憶體用量約為檔案的 2–4 倍'};
  }
  return {};
+}
+
+// ==========================================
+// 4.6 ZIP 中央目錄解析與解壓預算
+// ==========================================
+
+// 分級與安全判斷必須看「解壓後」大小，只看壓縮後 file.size 會被
+// 高壓縮比 ZIP 繞過。先讀檔尾 EOCD＋中央目錄（只讀尾部 slice，
+// 不整檔載入），取得每個 entry 的解壓後大小，再決定模型與路徑。
+const MODEL_PRIORITY=['glb','gltf','obj','fbx','dae','3mf','ply','stl'];
+
+function deviceGBValue(){
+ return Number(navigator.deviceMemory)||4;
+}
+
+// JSZip 路徑會把壓縮檔與解壓後模型同時留在記憶體，總解壓量設上限；
+// 串流 OBJ 不保留解壓文字，改以實際輸出 bytes 計數設較高上限。
+function zipBudgets(){
+ const gb=deviceGBValue();
+ const MiB=1024*1024;
+ return {
+  totalUncompressed: gb<=2?512*MiB:gb<=4?1024*MiB:2048*MiB,
+  streamObjBytes: gb<=2?1024*MiB:gb<=4?2048*MiB:4096*MiB,
+  streamAssetBytes: 256*MiB
+ };
+}
+
+function pickModelCandidate(entries){
+ const candidates=entries.filter(e=>!e.dir && supported.includes(ext(e.name)));
+ if(!candidates.length)return null;
+ candidates.sort((a,b)=>{
+  const pa=MODEL_PRIORITY.indexOf(ext(a.name));
+  const pb=MODEL_PRIORITY.indexOf(ext(b.name));
+  if(pa!==pb)return pa-pb;
+  const da=a.name.split('/').length-b.name.split('/').length;
+  if(da)return da;
+  return (b.uncompressed||0)-(a.uncompressed||0);
+ });
+ return candidates[0];
+}
+
+async function readSlice(file,start,end){
+ return new DataView(await file.slice(start,end).arrayBuffer());
+}
+
+// 解析 ZIP 中央目錄；成功回傳 {entries,totalUncompressed}，
+// 格式異常或目錄過大回傳 null（呼叫端 fallback 既有流程＋串流計數防護）。
+async function parseZipDirectory(file,token){
+ try{
+  if(file.size<22)return null;
+  const tailSize=Math.min(file.size,22+65535+20);
+  const tailStart=file.size-tailSize;
+  const tail=await readSlice(file,tailStart,file.size);
+  checkToken(token);
+  let eocd=-1;
+  for(let i=tailSize-22;i>=0;i--){
+   if(tail.getUint32(i,true)===0x06054b50 &&
+      i+22+tail.getUint16(i+20,true)===tailSize){
+    eocd=i;break;
+   }
+  }
+  if(eocd<0)return null;
+  let count=tail.getUint16(eocd+10,true);
+  let cdSize=tail.getUint32(eocd+12,true);
+  let cdOffset=tail.getUint32(eocd+16,true);
+  if(count===0xFFFF || cdSize===0xFFFFFFFF || cdOffset===0xFFFFFFFF){
+   // ZIP64：EOCD 前 20 bytes 是 locator，指向 ZIP64 EOCD record。
+   const loc=eocd-20;
+   if(loc<0 || tail.getUint32(loc,true)!==0x07064b50)return null;
+   const recOffset=Number(tail.getBigUint64(loc+8,true));
+   if(!Number.isSafeInteger(recOffset) || recOffset+56>file.size)return null;
+   const rec=await readSlice(file,recOffset,recOffset+56);
+   checkToken(token);
+   if(rec.getUint32(0,true)!==0x06064b50)return null;
+   count=Number(rec.getBigUint64(32,true));
+   cdSize=Number(rec.getBigUint64(40,true));
+   cdOffset=Number(rec.getBigUint64(48,true));
+  }
+  if(!Number.isSafeInteger(count) || count>200000)return null;
+  if(!Number.isSafeInteger(cdSize) || cdSize>64*1024*1024)return null;
+  if(cdOffset+cdSize>file.size)return null;
+  const cd=await readSlice(file,cdOffset,cdOffset+cdSize);
+  checkToken(token);
+  const decoder=new TextDecoder('utf-8');
+  const entries=[];
+  let pos=0,totalUncompressed=0;
+  for(let n=0;n<count;n++){
+   if(pos+46>cdSize || cd.getUint32(pos,true)!==0x02014b50)return null;
+   const nameLen=cd.getUint16(pos+28,true);
+   const extraLen=cd.getUint16(pos+30,true);
+   const commentLen=cd.getUint16(pos+32,true);
+   let compressed=cd.getUint32(pos+20,true);
+   let uncompressed=cd.getUint32(pos+24,true);
+   const nameBytes=new Uint8Array(cd.buffer,cd.byteOffset+pos+46,nameLen);
+   const rawName=decoder.decode(nameBytes);
+   // ZIP64 extra field（0x0001）：欄位為 0xFFFFFFFF 時依序補 8-byte 值。
+   let extraPos=pos+46+nameLen;
+   const extraEnd=extraPos+extraLen;
+   while(extraPos+4<=extraEnd){
+    const tag=cd.getUint16(extraPos,true);
+    const len=cd.getUint16(extraPos+2,true);
+    if(tag===0x0001){
+     let q=extraPos+4;
+     if(uncompressed===0xFFFFFFFF){uncompressed=Number(cd.getBigUint64(q,true));q+=8;}
+     if(compressed===0xFFFFFFFF){compressed=Number(cd.getBigUint64(q,true));q+=8;}
+    }
+    extraPos+=4+len;
+   }
+   const name=norm(rawName);
+   const dir=rawName.endsWith('/');
+   if(name && !dir)totalUncompressed+=uncompressed;
+   entries.push({name,rawName,compressed,uncompressed,dir});
+   pos+=46+nameLen+extraLen+commentLen;
+  }
+  return {entries,totalUncompressed};
+ }catch(error){
+  if(token!==loadingToken)throw error;
+  return null;
+ }
 }
 
 function ext(name){
@@ -452,6 +583,9 @@ function releaseURLs(){
  }
  currentZipURLs = [];
  currentFiles.clear();
+ // ZIP entry 持有 JSZip 的解壓資料引用，必須同步釋放，
+ // 否則換模型後舊 ZIP 仍被 Map 引用無法回收。
+ zipEntries.clear();
 }
 
 function disposeObject(object){
@@ -477,12 +611,16 @@ function disposeObject(object){
  });
 }
 
-function clearModel(){
+function disposeCurrentModel(){
  if(currentModel){
   scene.remove(currentModel);
   disposeObject(currentModel);
   currentModel = null;
  }
+}
+
+function clearModel(){
+ disposeCurrentModel();
  releaseURLs();
 }
 
@@ -570,7 +708,7 @@ function makeManager(){
 // 6. ZIP 資源預載
 // ==========================================
 
-async function prepareZip(file,token,range={start:3,end:55}){
+async function prepareZip(file,token,range={start:3,end:55},chosenPath=null){
 
  const span=range.end-range.start;
  const zip = await JSZip.loadAsync(file,{
@@ -590,28 +728,15 @@ async function prepareZip(file,token,range={start:3,end:55}){
   }
  }
 
- const candidates = [...zipEntries.keys()]
-  .filter(name=>supported.includes(ext(name)));
-
- if(!candidates.length){
-  throw new Error('ZIP 中找不到支援的模型');
+ // 模型選擇與中央目錄預選一致：GLB > GLTF > OBJ > FBX > DAE > 3MF > PLY > STL，
+ // 同格式取路徑較淺者。chosenPath 來自中央目錄，確保串流與 JSZip 選同一模型。
+ let modelPath = chosenPath && zipEntries.has(chosenPath) ? chosenPath : null;
+ if(!modelPath){
+  const picked = pickModelCandidate(
+   [...zipEntries.keys()].map(name=>({name,uncompressed:0,dir:false})));
+  if(!picked)throw new Error('ZIP 中找不到支援的模型');
+  modelPath = picked.name;
  }
-
- // 優先順序：GLB > GLTF > OBJ > FBX > DAE > 3MF > PLY > STL
- const priority = [
-  'glb','gltf','obj','fbx','dae','3mf','ply','stl'
- ];
-
- candidates.sort((a,b)=>{
-  const pa = priority.indexOf(ext(a));
-  const pb = priority.indexOf(ext(b));
-
-  if(pa!==pb)return pa-pb;
-
-  return a.split('/').length-b.split('/').length;
- });
-
- const modelPath = candidates[0];
  const modelExt = ext(modelPath);
 
  // 取得模型內容
@@ -713,6 +838,7 @@ async function prepareZip(file,token,range={start:3,end:55}){
 
  for(const ref of refList){
 
+  checkToken(token);
   const path = zipResolve(ref,base);
 
   if(path)await makeZipURL(path);
@@ -894,8 +1020,8 @@ function maybeProgress(){
 
 function ensureUnique(need){
  if(need<=capUnique)return;
- let next=Math.max(65536,capUnique*2);
- while(next<need)next*=2;
+ let next=Math.max(65536,Math.ceil(capUnique*1.5));
+ while(next<need)next=Math.ceil(next*1.5);
  const p=new Float32Array(next*3); p.set(outPos.subarray(0,uniqueCount*3)); outPos=p;
  const n=new Float32Array(next*3); n.set(outNorm.subarray(0,uniqueCount*3)); outNorm=n;
  const u=new Float32Array(next*2); u.set(outUV.subarray(0,uniqueCount*2)); outUV=u;
@@ -940,8 +1066,9 @@ function lineParse(line){
  if(t && t.charCodeAt(0)<=32)t=t.trim();
  if(!t || t[0]==='#')return;
  const c0=t[0], c1=t[1];
+ const ws1=c1===' '||c1==='\t';
 
- if(c0==='v' && c1===' '){
+ if(c0==='v' && ws1){
   if(pass===1){counts.vertices++;return;}
   const a=fastSplit(t);
   const i=vc++*3;
@@ -952,8 +1079,9 @@ function lineParse(line){
   }
   return;
  }
- if(c0==='v' && c1==='t'){
+ if(c0==='v' && c1==='t' && (t[2]===' '||t[2]==='\t')){
   if(pass===1){counts.uvs++;return;}
+  if(mode==='preview'){tc++;return;}
   const a=fastSplit(t);
   const i=tc++*2;
   if(i+1<srcUV.length){
@@ -962,8 +1090,9 @@ function lineParse(line){
   }
   return;
  }
- if(c0==='v' && c1==='n'){
+ if(c0==='v' && c1==='n' && (t[2]===' '||t[2]==='\t')){
   if(pass===1){counts.normals++;return;}
+  if(mode==='preview'){nc++;return;}
   const a=fastSplit(t);
   const i=nc++*3;
   if(i+2<srcNorm.length){
@@ -973,7 +1102,7 @@ function lineParse(line){
   }
   return;
  }
- if(c0==='u' && t.startsWith('usemtl')){
+ if(c0==='u' && t.startsWith('usemtl') && (t.length===6||t[6]===' '||t[6]==='\t')){
   const name=t.slice(6).trim()||null;
   if(pass===1){
    if(name && !materialSet.has(name)){
@@ -985,11 +1114,11 @@ function lineParse(line){
   }
   return;
  }
- if(c0==='m' && t.startsWith('mtllib')){
+ if(c0==='m' && t.startsWith('mtllib') && (t.length===6||t[6]===' '||t[6]==='\t')){
   if(pass===1)mtllib=t.slice(6).trim().replace(/^["']|["']$/g,'');
   return;
  }
- if(c0!=='f' || c1!==' ')return;
+ if(c0!=='f' || !ws1)return;
 
  const a=t.split(/\\s+/).slice(1);
  if(a.length<3)return;
@@ -1093,7 +1222,7 @@ onmessage=e=>{
    if(mode==='full'){
     srcUV=new Float32Array(m.uvs*2);
     srcNorm=new Float32Array(m.normals*3);
-    capUnique=Math.min(m.corners,Math.max(65536,m.vertices));
+    capUnique=Math.min(m.corners,Math.max(65536,m.uniqueEst||m.vertices));
     outPos=new Float32Array(capUnique*3);
     outNorm=new Float32Array(capUnique*3);
     outUV=new Float32Array(capUnique*2);
@@ -1120,21 +1249,21 @@ onmessage=e=>{
     if(indexCount>groupStart){
      groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
     }
-    const pos=outPos.slice(0,uniqueCount*3);
-    const norm=outNorm.slice(0,uniqueCount*3);
-    const uv=outUV.slice(0,uniqueCount*2);
-    const index=outIndex.slice(0,indexCount);
+    // 直接 transfer 原始 buffer（容量可能大於有效長度），主執行緒以
+    // 有效長度建 view；避免 .slice() 複製造成的峰值記憶體翻倍。
     postMessage({
      type:'geometryFull',
-     position:pos.buffer,normal:norm.buffer,uv:uv.buffer,index:index.buffer,
-     vertices:uniqueCount,triangles:indexCount/3,groups:groups,
+     position:outPos.buffer,normal:outNorm.buffer,
+     uv:outUV.buffer,index:outIndex.buffer,
+     vertices:uniqueCount,indexCount:indexCount,
+     triangles:indexCount/3,groups:groups,
      hasUV:hasUV,hasNormals:hasNormals,skipped:skipped
-    },[pos.buffer,norm.buffer,uv.buffer,index.buffer]);
+    },[outPos.buffer,outNorm.buffer,outUV.buffer,outIndex.buffer]);
     dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
    }else{
-    const result=output.slice(0,outputOffset);
-    postMessage({type:'geometry',buffer:result.buffer,
-     triangles:outputOffset/9,skipped:skipped},[result.buffer]);
+    postMessage({type:'geometry',buffer:output.buffer,
+     vertexCount:outputOffset/3,
+     triangles:outputOffset/9,skipped:skipped},[output.buffer]);
     output=null;
    }
    srcPos=srcUV=srcNorm=null;
@@ -1213,27 +1342,58 @@ async function streamSingleToWorker(file,worker,token,progress){
  }finally{reader.releaseLock();}
 }
 
-// 串流解壓 ZIP：第一個 OBJ 餵 Worker；collectAssets 時順便收集
 // .mtl 文字（上限 8 MiB）與貼圖 Blob（總量上限 64 MiB）供大檔案套材質。
-async function streamZipOBJToWorker(file,worker,token,progress,collectAssets){
+// 串流解壓 ZIP：目標 OBJ（中央目錄預選，targetName 指定）餵 Worker；
+// collectAssets 時順便收集 .mtl 文字（上限 8 MiB）與貼圖 Blob
+// （總量上限 64 MiB）。實際解壓輸出 bytes 全程計數，超過預算即中止，
+// 防中央目錄造假的 zip bomb；已知大小的資產超限直接不啟動解壓。
+async function streamZipOBJToWorker(file,worker,token,progress,options={}){
  const {Unzip,UnzipInflate}=await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+ const budgets=zipBudgets();
+ const maxObjBytes=options.maxObjBytes||budgets.streamObjBytes;
+ const maxAssetBytes=options.maxAssetBytes||budgets.streamAssetBytes;
+ const assetSizes=options.assetSizes||null;
  const reader=file.stream().getReader();
  let found=false,completed=false,loaded=0;
- let mtlText=null,mtlBytes=0;
+ let objBytes=0,assetBytes=0,abortError=null;
+ let mtlText=null,mtlBytes=0,mtlStarted=false;
  const textures=new Map();
  let textureBytes=0,skippedTextures=0;
  const pending=[];
  let resolveEntry,rejectEntry;
  const entryDone=new Promise((resolve,reject)=>{resolveEntry=resolve;rejectEntry=reject;});
+ entryDone.catch(()=>{}); // 中止路徑由主迴圈 throw，避免 unhandled rejection
  const imageExts=['png','jpg','jpeg','webp','gif','bmp'];
+ const countAsset=n=>{
+  assetBytes+=n;
+  if(assetBytes>maxAssetBytes && !abortError){
+   abortError=new Error('安全停止：ZIP 資產實際解壓量超過 '+
+    fmtMB(maxAssetBytes)+' MiB 預算（中央目錄可能造假）；已中止解壓。');
+   rejectEntry(abortError);
+  }
+ };
  const unzip=new Unzip(entry=>{
-  const lower=entry.name.toLowerCase();
-  const entryExt=ext(lower);
-  if(!found && lower.endsWith('.obj')){
+  const entryName=norm(entry.name);
+  const entryExt=ext(entryName.toLowerCase());
+  const knownSize=assetSizes && assetSizes.has(entryName)
+   ? assetSizes.get(entryName) : null;
+  const isTarget=options.targetName
+   ? entryName===options.targetName
+   : entryName.toLowerCase().endsWith('.obj');
+  if(!found && isTarget){
    found=true;
    entry.ondata=(err,data,final)=>{
     if(err){rejectEntry(err);return;}
     if(data && data.length){
+     objBytes+=data.length;
+     if(objBytes>maxObjBytes){
+      if(!abortError){
+       abortError=new Error('安全停止：OBJ 實際解壓量超過 '+
+        fmtMB(maxObjBytes)+' MiB 串流預算（中央目錄可能造假）；已中止解壓。');
+       rejectEntry(abortError);
+      }
+      return;
+     }
      const copy=data.slice();
      worker.postMessage({type:'chunk',buffer:copy.buffer},[copy.buffer]);
     }
@@ -1242,14 +1402,23 @@ async function streamZipOBJToWorker(file,worker,token,progress,collectAssets){
    entry.start();
    return;
   }
-  if(!collectAssets)return;
-  if(entryExt==='mtl' && mtlText===null){
+  if(!options.collectAssets)return;
+  if(entryExt==='mtl' && !mtlStarted){
+   const wantMtl=!options.mtlName ||
+    entryName===options.mtlName ||
+    entryName.split('/').pop()===options.mtlName.split('/').pop();
+   if(!wantMtl)return;
+   if(knownSize!==null && knownSize>8*1024*1024)return;
+   mtlStarted=true;
    const parts=[];
    entry.ondata=(err,data,final)=>{
     if(err)return;
-    if(data && data.length && mtlBytes<8*1024*1024){
-     parts.push(data.slice());
-     mtlBytes+=data.length;
+    if(data && data.length){
+     countAsset(data.length);
+     if(mtlBytes<8*1024*1024){
+      parts.push(data.slice());
+      mtlBytes+=data.length;
+     }
     }
     if(final){
      const all=new Uint8Array(mtlBytes);
@@ -1262,18 +1431,23 @@ async function streamZipOBJToWorker(file,worker,token,progress,collectAssets){
    return;
   }
   if(imageExts.includes(entryExt)){
+   if(knownSize!==null && textureBytes+knownSize>64*1024*1024){
+    skippedTextures++;
+    return;
+   }
    const parts=[];
    let size=0;
    const done=new Promise(resolve=>{
     entry.ondata=(err,data,final)=>{
      if(!err && data && data.length){
       size+=data.length;
+      countAsset(data.length);
       if(textureBytes+size<=64*1024*1024)parts.push(data.slice());
      }
      if(final){
       if(parts.length && textureBytes+size<=64*1024*1024){
        textureBytes+=size;
-       textures.set(norm(entry.name),new Blob(parts));
+       textures.set(entryName,new Blob(parts));
       }else skippedTextures++;
       resolve();
      }
@@ -1287,27 +1461,32 @@ async function streamZipOBJToWorker(file,worker,token,progress,collectAssets){
  try{
   while(true){
    checkToken(token);
+   if(abortError)throw abortError;
    const {value,done}=await reader.read();
    if(value)loaded+=value.byteLength;
    unzip.push(value||new Uint8Array(),done);
    progress.bytes(loaded);
+   if(abortError)throw abortError;
    if(done)break;
   }
  }catch(error){
   try{await reader.cancel();}catch{}
   throw error;
  }finally{reader.releaseLock();}
- if(!found)return {found:false,mtlText:null,textures,skippedTextures};
+ if(abortError)throw abortError;
+ if(!found)return {found:false,mtlText:null,textures,skippedTextures,objBytes};
  await entryDone;
  await Promise.all(pending);
- return {found:true,mtlText,textures,skippedTextures};
+ if(abortError)throw abortError;
+ return {found:true,mtlText,textures,skippedTextures,objBytes};
 }
 
-async function streamOBJPass(file,worker,isZip,token,progress,collectAssets){
+async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
  worker.postMessage({type:'begin1'});
  let assets={found:true,mtlText:null,textures:new Map(),skippedTextures:0};
  if(isZip){
-  assets=await streamZipOBJToWorker(file,worker,token,progress,collectAssets);
+  assets=await streamZipOBJToWorker(file,worker,token,progress,
+   {...zipOptions,collectAssets:false});
   if(!assets.found)return null;
  }else{
   await streamSingleToWorker(file,worker,token,progress);
@@ -1318,11 +1497,11 @@ async function streamOBJPass(file,worker,isZip,token,progress,collectAssets){
  return {...counted,assets};
 }
 
-async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,beginMsg,collectAssets,onReadDone){
+async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,beginMsg,zipOptions,onReadDone){
  worker.postMessage(beginMsg);
  let assets={found:true,mtlText:null,textures:new Map(),skippedTextures:0};
  if(isZip){
-  assets=await streamZipOBJToWorker(file,worker,token,progress,collectAssets);
+  assets=await streamZipOBJToWorker(file,worker,token,progress,zipOptions);
   if(!assets.found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
  }else{
   await streamSingleToWorker(file,worker,token,progress);
@@ -1350,17 +1529,22 @@ function defaultMaterial(index){
 // 大檔案完整幾何組裝：索引式 BufferGeometry＋usemtl groups＋MTL/預設材質。
 function buildFullOBJ(result,materialNames,assets,isZip){
  const geometry=new THREE.BufferGeometry();
+ // Worker transfer 的是容量 buffer，以有效長度建 view，count 才正確。
  geometry.setAttribute('position',
-  new THREE.BufferAttribute(new Float32Array(result.position),3));
+  new THREE.BufferAttribute(
+   new Float32Array(result.position,0,result.vertices*3),3));
  if(result.hasUV){
   geometry.setAttribute('uv',
-   new THREE.BufferAttribute(new Float32Array(result.uv),2));
+   new THREE.BufferAttribute(
+    new Float32Array(result.uv,0,result.vertices*2),2));
  }
  if(result.hasNormals){
   geometry.setAttribute('normal',
-   new THREE.BufferAttribute(new Float32Array(result.normal),3));
+   new THREE.BufferAttribute(
+    new Float32Array(result.normal,0,result.vertices*3),3));
  }
- geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(result.index),1));
+ geometry.setIndex(new THREE.BufferAttribute(
+  new Uint32Array(result.index,0,result.indexCount),1));
 
  let mtlMaterials=null;
  if(assets && assets.mtlText){
@@ -1388,7 +1572,7 @@ function buildFullOBJ(result,materialNames,assets,isZip){
   geometry.addGroup(group.start,group.count,idx<0?fallbackIndex:idx);
  }
  if(!result.groups.length){
-  geometry.addGroup(0,new Uint32Array(result.index).length,fallbackIndex);
+  geometry.addGroup(0,result.indexCount,fallbackIndex);
  }
 
  const mesh=new THREE.Mesh(geometry,materials);
@@ -1398,7 +1582,7 @@ function buildFullOBJ(result,materialNames,assets,isZip){
 }
 
 // 回傳 true 表示已處理（含安全停止）；false 表示交回一般 loader 路徑。
-async function tryStreamingOBJ(file,isZip,token,tier){
+async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
  const {worker,url}=createOBJWorker();
  const deviceMemory=navigator.deviceMemory;
  const deviceGB=Number(deviceMemory)||4;
@@ -1423,8 +1607,12 @@ async function tryStreamingOBJ(file,isZip,token,tier){
  };
  worker.addEventListener('message',onWorkerProgress);
  try{
+  const zipOptions=isZip?{
+   targetName:zipInfo?zipInfo.targetName:null,
+   assetSizes:zipInfo?zipInfo.assetSizes:null
+  }:null;
   setStage(token,3,'串流掃描 OBJ，估算幾何規模（'+fmtMB(file.size)+' MB）…');
-  const counted=await streamOBJPass(file,worker,isZip,token,progress1,false);
+  const counted=await streamOBJPass(file,worker,isZip,token,progress1,zipOptions);
   checkToken(token);
   if(!counted)return false;
   const counts=counted.counts;
@@ -1448,12 +1636,15 @@ async function tryStreamingOBJ(file,isZip,token,tier){
    const result=await streamOBJPass2(file,worker,isZip,token,progress2,
     {start:50,end:92},
     {type:'begin2',mode:'preview',vertices:counts.vertices,
-     triangles:counts.triangles,stride},false,()=>{phase='finish';});
+     triangles:counts.triangles,stride},
+    isZip?{...zipOptions,collectAssets:false}:null,
+    ()=>{phase='finish';});
    checkToken(token);
    setStage(token,94,'建立預覽幾何…');
    const geometry=new THREE.BufferGeometry();
    geometry.setAttribute('position',
-    new THREE.BufferAttribute(new Float32Array(result.buffer),3));
+    new THREE.BufferAttribute(
+     new Float32Array(result.buffer,0,result.vertexCount*3),3));
    geometry.computeVertexNormals();
    const mesh=new THREE.Mesh(geometry,defaultMaterial(0));
    const group=new THREE.Group();
@@ -1466,12 +1657,23 @@ async function tryStreamingOBJ(file,isZip,token,tier){
   };
 
   if(tier==='large'){
-   // 索引式幾何記憶體估算：來源陣列＋去重後輸出＋索引＋雜湊表。
-   const uniqueEst=Math.min(counts.corners,
-    Math.max(counts.vertices,counts.corners/2));
-   const estimatedBytes=
-    counts.vertices*12+counts.uvs*8+counts.normals*12+
-    uniqueEst*(12+12+8)+counts.corners*4+uniqueEst*72;
+   // 峰值記憶體估算（不是最終幾何大小）：來源陣列＋輸出容量
+   // （含一次 1.5 倍擴容時新舊陣列並存）＋索引＋去重 Map＋
+   // 串流文字暫存，最後乘安全係數。uniqueEst 以 v/vt/vn 最大者
+   // 的 1.5 倍為去重頂點上限啟發式（接縫多的模型可能更高，
+   // 由擴容與安全係數吸收；Worker 初始容量即 uniqueEst）。
+   const uniqueEst=Math.min(counts.corners,Math.max(65536,
+    Math.ceil(Math.max(counts.vertices,counts.uvs,counts.normals)*1.5)));
+   const sourceArrayBytes=
+    counts.vertices*12+counts.uvs*8+counts.normals*12;
+   const outputCapacityBytes=uniqueEst*(12+12+8);
+   const growthPeakBytes=Math.ceil(outputCapacityBytes*1.5);
+   const estimatedBytes=Math.ceil((
+    sourceArrayBytes+
+    outputCapacityBytes+growthPeakBytes+
+    counts.corners*4+
+    uniqueEst*96+
+    64*1024*1024)*1.15);
    const budget=Math.min(1536*1024*1024,deviceGB*192*1024*1024);
    if(counts.triangles>fullCap){
     return await runPreview('三角面 '+counts.triangles.toLocaleString()+
@@ -1488,8 +1690,11 @@ async function tryStreamingOBJ(file,isZip,token,tier){
    const result=await streamOBJPass2(file,worker,isZip,token,progress2,
     {start:50,end:92},
     {type:'begin2',mode:'full',vertices:counts.vertices,uvs:counts.uvs,
-     normals:counts.normals,triangles:counts.triangles,corners:counts.corners},
-    isZip,()=>{phase='finish';});
+     normals:counts.normals,triangles:counts.triangles,corners:counts.corners,
+     uniqueEst},
+    isZip?{...zipOptions,collectAssets:true,
+     mtlName:counted.mtllib?norm(counted.mtllib):null}:null,
+    ()=>{phase='finish';});
    checkToken(token);
    setStage(token,94,'建立索引式幾何與材質…');
    const built=buildFullOBJ(result,counted.materials,result.assets,isZip);
@@ -1529,22 +1734,66 @@ async function tryStreamingOBJ(file,isZip,token,tier){
 // ==========================================
 
 async function loadZIP(file,token){
- const tier=tierOf(file.size);
- setStage(token,2,'ZIP '+fmtMB(file.size)+' MB，採'+tierLabel(tier)+'流程…');
+ // 先讀中央目錄取得解壓後大小：分級、模型選擇、安全判斷都以
+ // 解壓後大小為準，不被高壓縮比 ZIP 繞過。
+ setStage(token,2,'讀取 ZIP 中央目錄（壓縮檔 '+fmtMB(file.size)+' MB）…');
+ const directory=await parseZipDirectory(file,token);
+ checkToken(token);
+ const budgets=zipBudgets();
 
- // 小 ZIP 直接 JSZip 解析求快；中/大 ZIP 先串流檢查 OBJ
- // （中：計數後決定完整或預覽；大：索引式完整串流）。
- if(tier!=='small'){
-  const streamed=await tryStreamingOBJ(file,true,token,tier);
+ let chosen=null,totalUncompressed=null,assetSizes=null;
+ if(directory){
+  totalUncompressed=directory.totalUncompressed;
+  chosen=pickModelCandidate(directory.entries);
+  assetSizes=new Map(directory.entries.map(e=>[e.name,e.uncompressed]));
+  if(!chosen)throw new Error('ZIP 中找不到支援的模型');
+ }
+
+ const modelExt=chosen?ext(chosen.name):null;
+ const modelSize=chosen?chosen.uncompressed:file.size;
+ const tier=tierOf(modelSize);
+ setStage(token,2,'ZIP 壓縮 '+fmtMB(file.size)+' MB'+
+  (directory
+   ?'，解壓後共 '+fmtMB(totalUncompressed)+' MB，模型 '+chosen.name+
+    '（'+fmtMB(modelSize)+' MB）'
+   :'，中央目錄解析失敗，改用串流計數防護')+
+  '，採'+tierLabel(tier)+'流程…');
+
+ // OBJ 且解壓後 >8 MiB：串流管線（中：計數決定；大：索引式完整）。
+ // 模型由中央目錄預選，不再是串流遇到的第一個 OBJ。
+ if(chosen && modelExt==='obj' && tier!=='small'){
+  if(modelSize>budgets.streamObjBytes){
+   setStage(token,0,'安全停止：OBJ 解壓後達 '+fmtMB(modelSize)+
+    ' MB，超過串流預算 '+fmtMB(budgets.streamObjBytes)+' MiB；未進行解壓。');
+   return;
+  }
+  const streamed=await tryStreamingOBJ(file,true,token,tier,{
+   targetName:chosen.name,assetSizes
+  });
+  checkToken(token);
+  if(streamed)return;
+  // 中檔案計數後交回 OBJLoader：落入下方 JSZip 路徑，防護以解壓大小計。
+ }else if(!directory && tierOf(file.size)!=='small'){
+  // 目錄解析失敗 fallback：維持串流檢查（輸出計數防護仍在）。
+  const streamed=await tryStreamingOBJ(file,true,token,tierOf(file.size));
   checkToken(token);
   if(streamed)return;
  }
 
- const guard=nonObjGuard('zip',file.size);
+ // JSZip 路徑：解壓前先以解壓後大小做總量與單一模型防護。
+ if(directory && totalUncompressed>budgets.totalUncompressed){
+  setStage(token,0,'安全停止：ZIP 解壓後總量達 '+fmtMB(totalUncompressed)+
+   ' MB，超過預算 '+fmtMB(budgets.totalUncompressed)+
+   ' MiB（壓縮檔僅 '+fmtMB(file.size)+' MB）；未進行解壓。');
+  return;
+ }
+ const guard=chosen
+  ? nonObjGuard(modelExt,modelSize)
+  : nonObjGuard('zip',file.size);
  if(guard.stop){setStage(token,0,guard.stop);return;}
 
  const range=tier==='small'?{start:3,end:55}:{start:20,end:62};
- const result=await prepareZip(file,token,range);
+ const result=await prepareZip(file,token,range,chosen?chosen.name:null);
  checkToken(token);
 
  const innerSize=result.modelData.byteLength??result.modelData.length;
@@ -1559,7 +1808,7 @@ async function loadZIP(file,token){
  }
  checkToken(token);
 
- const object=await parseWithProgress(token,file.size,
+ const object=await parseWithProgress(token,modelSize,
   {start:range.end,end:94},
   '解析 '+result.modelExt.toUpperCase()+(warning?'（警告：'+warning+'）':''),
   ()=>parseModel(result.modelPath,result.modelExt,result.modelData,manager,mtlText));
@@ -1618,7 +1867,11 @@ async function loadSingle(file,token){
 
 function installModel(object,name,format){
 
- clearModel();
+ // 只釋放舊模型本體；新模型引用的 Blob URL（ZIP 貼圖等）必須保留，
+ // 它們在下一次載入開始的 clearModel() 才統一回收。
+ disposeCurrentModel();
+ // ZIP entry 在模型安裝後不再需要，立即釋放解壓資料引用。
+ zipEntries.clear();
 
  currentModel = object;
 
@@ -1771,6 +2024,12 @@ async function loadFile(file){
   }
 
  }finally{
+
+  // 載入失敗或安全停止（未安裝模型）時，釋放本次的 ZIP entry 與
+  // Blob URL；已被新載入取代（token 過期）時不碰新載入的資源。
+  if(token===loadingToken && !currentModel){
+   releaseURLs();
+  }
 
   if(token===loadingToken){
    $('file').disabled=false;
