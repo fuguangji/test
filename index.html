@@ -79,6 +79,7 @@ input{display:none}
    accept=".zip,.glb,.gltf,.obj,.stl,.ply,.fbx,.dae,.3mf">
  </label>
 
+ <button id="exploreBtn">探索模式</button>
  <button id="reset">重設視角</button>
  <button id="gridBtn">網格 ON/OFF</button>
  <button id="axisBtn">座標軸 ON/OFF</button>
@@ -105,11 +106,11 @@ input{display:none}
 </div>
 
 <div id="help">
- 左鍵拖曳：旋轉<br>
- 右鍵拖曳：平移<br>
+ 一般模式：拖曳旋轉、平移<br>
  滾輪：縮放<br>
- WASD：移動<br>
- Q / E：上下移動
+ 探索模式：點擊「探索模式」鎖定滑鼠<br>
+ 移動滑鼠：以攝影機自身為中心環視<br>
+ ESC：退出探索模式
 </div>
 
 <div id="fps">FPS: <span id="fpsValue">0</span></div>
@@ -120,6 +121,9 @@ import * as THREE from 'three';
 
 import { OrbitControls }
 from 'three/addons/controls/OrbitControls.js';
+
+import { PointerLockControls }
+from 'three/addons/controls/PointerLockControls.js';
 
 import { OBJLoader }
 from 'three/addons/loaders/OBJLoader.js';
@@ -185,6 +189,12 @@ document.body.appendChild(renderer.domElement);
 const controls = new OrbitControls(
  camera,renderer.domElement
 );
+
+const pointerControls = new PointerLockControls(
+ camera,renderer.domElement
+);
+
+let exploring = false;
 
 controls.enableDamping = true;
 controls.dampingFactor = 0.1;
@@ -931,69 +941,44 @@ window.addEventListener('dragover',e=>e.preventDefault());
 window.addEventListener('drop',e=>e.preventDefault());
 
 // ==========================================
-// 13. 鍵盤移動
+// 13. 探索模式（滑鼠指標鎖定）
 // ==========================================
 
-const keys = new Set();
+function enterExploreMode(){
+ if(exploring)return;
+ pointerControls.lock();
+}
 
-window.addEventListener('keydown',e=>{
+function leaveExploreMode(){
+ if(pointerControls.isLocked)pointerControls.unlock();
+}
 
- if(['INPUT','TEXTAREA'].includes(
-  document.activeElement.tagName
- ))return;
-
- const key=e.key.toLowerCase();
-
- if('wasdqe'.includes(key)){
-  keys.add(key);
-  e.preventDefault();
-  scheduleRender();
- }
-
-});
-
-window.addEventListener('keyup',e=>{
- keys.delete(e.key.toLowerCase());
+pointerControls.addEventListener('lock',()=>{
+ exploring=true;
+ controls.enabled=false;
+ $('exploreBtn').textContent='退出探索模式';
+ $('status').textContent='探索模式：滑鼠已鎖定，按 ESC 或點擊按鈕退出';
  scheduleRender();
 });
 
-window.addEventListener('blur',()=>{
- keys.clear();
+pointerControls.addEventListener('unlock',()=>{
+ exploring=false;
+ controls.enabled=true;
+ $('exploreBtn').textContent='探索模式';
+
+ // 將軌道控制中心放在攝影機前方，避免退出時視角跳回世界原點。
+ const direction=new THREE.Vector3();
+ camera.getWorldDirection(direction);
+ const distance=Math.max(modelSize*1.8,1);
+ controls.target.copy(camera.position).addScaledVector(direction,distance);
+ controls.update();
+ scheduleRender();
 });
 
-function moveCamera(delta){
-
- if(!keys.size)return;
-
- const speed=Math.max(
-  camera.position.distanceTo(controls.target)*.7,.05
- )*delta;
-
- const forward=new THREE.Vector3()
-  .subVectors(controls.target,camera.position);
-
- forward.y=0;
- forward.normalize();
-
- const right=new THREE.Vector3()
-  .crossVectors(forward,camera.up).normalize();
-
- const movement=new THREE.Vector3();
-
- if(keys.has('w'))movement.add(forward);
- if(keys.has('s'))movement.sub(forward);
- if(keys.has('d'))movement.add(right);
- if(keys.has('a'))movement.sub(right);
- if(keys.has('e'))movement.y+=1;
- if(keys.has('q'))movement.y-=1;
-
- if(movement.lengthSq()){
-  movement.normalize().multiplyScalar(speed);
-  camera.position.add(movement);
-  controls.target.add(movement);
- }
-
-}
+$('exploreBtn').onclick=()=>{
+ if(exploring)leaveExploreMode();
+ else enterExploreMode();
+};
 
 // ==========================================
 // 14. 按鈕
@@ -1062,9 +1047,7 @@ function render(now){
 
  lastTime=now;
 
- moveCamera(delta);
-
- const moving=controls.update();
+ const moving=exploring ? false : controls.update();
 
  renderer.render(scene,camera);
 
