@@ -185,9 +185,7 @@ from 'three/addons/loaders/3MFLoader.js';
 import JSZip from
 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
 
-// 大型 OBJ 專用：ZIP 串流解壓縮，不將整個壓縮檔載入記憶體。
-import { Unzip, UnzipInflate }
-from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
+// fflate 採動態匯入：CDN 暫時不可用時，不影響其他格式的正常載入。
 
 // ==========================================
 // 1. 基本設定
@@ -707,7 +705,7 @@ function resetCounter(){ counts={vertices:0,triangles:0}; decoder=new TextDecode
 function lineParse(line, second){
  const t=line.trim();
  if(!t || t[0]==='#') return;
- if(t.startsWith('v ')){
+ if(/^v\\s/.test(t)){
   if(!second){counts.vertices++;return;}
   const a=t.split(/\\s+/);
   const i=vertexCount++*3;
@@ -716,7 +714,7 @@ function lineParse(line, second){
   sourcePositions[i+2]=Number(a[3])||0;
   return;
  }
- if(t.startsWith('f ')){
+ if(/^f\\s/.test(t)){
   const a=t.split(/\\s+/).slice(1);
   if(a.length<3)return;
   if(!second){counts.triangles+=a.length-2;return;}
@@ -802,6 +800,7 @@ async function streamSingleToWorker(file,worker){
 }
 
 async function streamZipOBJToWorker(file,worker){
+ const {Unzip,UnzipInflate}=await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
  const reader=file.stream().getReader();
  let found=false, completed=false;
  let resolveEntry,rejectEntry;
@@ -868,14 +867,14 @@ async function tryStreamingOBJ(file,isZip,token){
   const deviceGB=Number(navigator.deviceMemory)||4;
   const safeTriangleTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
   const sourceBytes=counts.vertices*12;
-  const predictedFullBytes=counts.triangles*36;
+  // OBJLoader 會建立大量 JS 暫存陣列；以每三角面 96 bytes 作保守估算。
+  const predictedFullBytes=counts.triangles*96;
   const isLarge=counts.triangles>safeTriangleTarget || sourceBytes+predictedFullBytes>256*1024*1024;
 
   // 小模型保留原始 OBJLoader，完整保留 UV、法線與 MTL。
   if(!isLarge)return false;
 
   const stride=Math.max(1,Math.ceil(counts.triangles/safeTriangleTarget));
-  const retained=Math.ceil(counts.triangles/stride);
   setStatus('模型超出安全預算，重新串流載入有損預覽（約保留 '+(100/stride).toFixed(1)+'% 面片）…');
   setProgress(12);
 
