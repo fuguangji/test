@@ -22,6 +22,10 @@ canvas{display:block}
  z-index:2;max-height:calc(100vh - 28px);
  overflow:auto
 }
+#panelToggle{width:100%;margin:0 0 9px;text-align:left;font-size:13px}
+#panel.panel-collapsed{width:46px;padding:6px}
+#panel.panel-collapsed > :not(#panelToggle){display:none}
+#panel.panel-collapsed #panelToggle{margin:0;text-align:center;padding:9px 0}
 h2{font-size:18px;margin:0 0 12px}
 button,.file{
  display:inline-block;padding:9px 11px;margin:3px 2px;
@@ -80,6 +84,7 @@ input[type=checkbox]{display:inline-block;accent-color:#69bfff;vertical-align:mi
 <body>
 
 <div id="panel">
+ <button id="panelToggle" type="button" aria-expanded="true" title="收合／展開控制面板">收合面板　⌃</button>
  <h2>Fuguangji 3D Viewer 2.0</h2>
 
  <label class="file">
@@ -179,6 +184,10 @@ from 'three/addons/loaders/3MFLoader.js';
 
 import JSZip from
 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
+
+// 大型 OBJ 專用：ZIP 串流解壓縮，不將整個壓縮檔載入記憶體。
+import { Unzip, UnzipInflate }
+from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
 
 // ==========================================
 // 1. 基本設定
@@ -684,13 +693,230 @@ async function parseModel(
 }
 
 // ==========================================
+// 7.5 大型 OBJ 串流管線
+// ==========================================
+
+// Worker 只保留原始位置資料，輸出時直接抽取三角面。
+// 這是資源保護用的有損預覽模式：不保留 UV、原始法線、MTL/貼圖。
+// 小型 OBJ 仍走原本 OBJLoader，以完整保留材質與屬性。
+
+const objWorkerSource = `
+let decoder, carry='', pass=0, counts, sourcePositions, vertexCount=0;
+let triangleCount=0, triangleCursor=0, stride=1, output, outputOffset=0;
+function resetCounter(){ counts={vertices:0,triangles:0}; decoder=new TextDecoder(); carry=''; }
+function lineParse(line, second){
+ const t=line.trim();
+ if(!t || t[0]==='#') return;
+ if(t.startsWith('v ')){
+  if(!second){counts.vertices++;return;}
+  const a=t.split(/\\s+/);
+  const i=vertexCount++*3;
+  sourcePositions[i]=Number(a[1])||0;
+  sourcePositions[i+1]=Number(a[2])||0;
+  sourcePositions[i+2]=Number(a[3])||0;
+  return;
+ }
+ if(t.startsWith('f ')){
+  const a=t.split(/\\s+/).slice(1);
+  if(a.length<3)return;
+  if(!second){counts.triangles+=a.length-2;return;}
+  const ids=a.map(x=>{
+   const n=parseInt(x.split('/')[0],10);
+   return n>0?n-1:vertexCount+n;
+  });
+  for(let j=1;j<ids.length-1;j++){
+   if(triangleCursor%stride===0){
+    const tri=[ids[0],ids[j],ids[j+1]];
+    for(const id of tri){
+     const p=id*3;
+     if(id<0 || p+2>=sourcePositions.length) continue;
+     output[outputOffset++]=sourcePositions[p];
+     output[outputOffset++]=sourcePositions[p+1];
+     output[outputOffset++]=sourcePositions[p+2];
+    }
+   }
+   triangleCursor++;
+  }
+ }
+}
+function consume(bytes, final){
+ const text=decoder.decode(bytes||new Uint8Array(),{stream:!final});
+ const all=carry+text;
+ const lines=all.split(/\\r?\\n/);
+ carry=final?'':lines.pop();
+ for(const line of lines)lineParse(line,pass===2);
+ if(final && carry){lineParse(carry,pass===2);carry='';}
+}
+onmessage=e=>{
+ const m=e.data;
+ if(m.type==='begin1'){pass=1;resetCounter();return;}
+ if(m.type==='begin2'){
+  pass=2;stride=m.stride;vertexCount=0;triangleCursor=0;outputOffset=0;
+  decoder=new TextDecoder();carry='';
+  sourcePositions=new Float32Array(m.vertices*3);
+  output=new Float32Array(Math.ceil(m.triangles/stride)*9);
+  return;
+ }
+ if(m.type==='chunk'){consume(new Uint8Array(m.buffer),false);return;}
+ if(m.type==='end1'){consume(null,true);postMessage({type:'counted',counts});return;}
+ if(m.type==='end2'){
+  consume(null,true);
+  const result=output.slice(0,outputOffset);
+  postMessage({type:'geometry',buffer:result.buffer,triangles:outputOffset/9},[result.buffer]);
+  sourcePositions=null;output=null;
+ }
+};
+`;
+
+function createOBJWorker(){
+ const blob=new Blob([objWorkerSource],{type:'text/javascript'});
+ const url=URL.createObjectURL(blob);
+ const worker=new Worker(url);
+ worker.addEventListener('error',()=>URL.revokeObjectURL(url),{once:true});
+ return {worker,url};
+}
+
+function waitWorker(worker,type){
+ return new Promise((resolve,reject)=>{
+  const onMessage=e=>{
+   if(e.data.type===type){cleanup();resolve(e.data);}
+   else if(e.data.type==='workerError'){cleanup();reject(new Error(e.data.message));}
+  };
+  const onError=e=>{cleanup();reject(new Error(e.message||'大型 OBJ Worker 發生錯誤'));};
+  function cleanup(){worker.removeEventListener('message',onMessage);worker.removeEventListener('error',onError);}
+  worker.addEventListener('message',onMessage);
+  worker.addEventListener('error',onError);
+ });
+}
+
+async function streamSingleToWorker(file,worker){
+ const reader=file.stream().getReader();
+ try{
+  while(true){
+   const {value,done}=await reader.read();
+   if(done)break;
+   const copy=value.slice();
+   worker.postMessage({type:'chunk',buffer:copy.buffer},[copy.buffer]);
+  }
+ }finally{reader.releaseLock();}
+}
+
+async function streamZipOBJToWorker(file,worker){
+ const reader=file.stream().getReader();
+ let found=false, completed=false;
+ let resolveEntry,rejectEntry;
+ const entryDone=new Promise((resolve,reject)=>{resolveEntry=resolve;rejectEntry=reject;});
+ const unzip=new Unzip(entry=>{
+  if(found || !entry.name.toLowerCase().endsWith('.obj'))return;
+  found=true;
+  entry.ondata=(err,data,final)=>{
+   if(err){rejectEntry(err);return;}
+   if(data && data.length){
+    const copy=data.slice();
+    worker.postMessage({type:'chunk',buffer:copy.buffer},[copy.buffer]);
+   }
+   if(final && !completed){completed=true;resolveEntry(true);}
+  };
+  entry.start();
+ });
+ unzip.register(UnzipInflate);
+ try{
+  while(true){
+   const {value,done}=await reader.read();
+   unzip.push(value||new Uint8Array(),done);
+   if(done)break;
+  }
+ }finally{reader.releaseLock();}
+ if(!found)return false;
+ return await entryDone;
+}
+
+async function streamOBJPass(file,worker,isZip){
+ worker.postMessage({type:'begin1'});
+ if(isZip){
+  const found=await streamZipOBJToWorker(file,worker);
+  if(!found)return null;
+ }else{
+  await streamSingleToWorker(file,worker);
+ }
+ const countedPromise=waitWorker(worker,'counted');
+ worker.postMessage({type:'end1'});
+ return (await countedPromise).counts;
+}
+
+async function streamOBJPass2(file,worker,isZip,vertices,triangles,stride){
+ worker.postMessage({type:'begin2',vertices,triangles,stride});
+ if(isZip){
+  const found=await streamZipOBJToWorker(file,worker);
+  if(!found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
+ }else{
+  await streamSingleToWorker(file,worker);
+ }
+ const geometryPromise=waitWorker(worker,'geometry');
+ worker.postMessage({type:'end2'});
+ return await geometryPromise;
+}
+
+async function tryStreamingOBJ(file,isZip,token){
+ const {worker,url}=createOBJWorker();
+ try{
+  setStatus('大型 OBJ：第一遍串流掃描，估算幾何規模…');
+  const counts=await streamOBJPass(file,worker,isZip);
+  if(token!==loadingToken)return true;
+  if(!counts)return false;
+
+  const deviceGB=Number(navigator.deviceMemory)||4;
+  const safeTriangleTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
+  const sourceBytes=counts.vertices*12;
+  const predictedFullBytes=counts.triangles*36;
+  const isLarge=counts.triangles>safeTriangleTarget || sourceBytes+predictedFullBytes>256*1024*1024;
+
+  // 小模型保留原始 OBJLoader，完整保留 UV、法線與 MTL。
+  if(!isLarge)return false;
+
+  const stride=Math.max(1,Math.ceil(counts.triangles/safeTriangleTarget));
+  const retained=Math.ceil(counts.triangles/stride);
+  setStatus('模型超出安全預算，重新串流載入有損預覽（約保留 '+(100/stride).toFixed(1)+'% 面片）…');
+  setProgress(12);
+
+  const result=await streamOBJPass2(file,worker,isZip,counts.vertices,counts.triangles,stride);
+  if(token!==loadingToken)return true;
+
+  const positions=new Float32Array(result.buffer);
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+  geometry.computeVertexNormals();
+
+  const material=new THREE.MeshStandardMaterial({
+   color:0xb9cbdc,roughness:0.88,metalness:0
+  });
+  const mesh=new THREE.Mesh(geometry,material);
+  const group=new THREE.Group();
+  group.add(mesh);
+  installModel(group,file.name,'OBJ（串流有損預覽）');
+
+  setStatus('有損預覽載入完成：保留 '+Number(result.triangles).toLocaleString()+
+   ' / '+Number(counts.triangles).toLocaleString()+' 個三角面；UV、MTL 與貼圖未載入。');
+  setProgress(100);
+  return true;
+ }finally{
+  worker.terminate();
+  URL.revokeObjectURL(url);
+ }
+}
+
+// ==========================================
 // 8. ZIP 載入入口
 // ==========================================
 
 async function loadZIP(file,token){
 
- setStatus('正在讀取 ZIP...');
- setProgress(5);
+ setStatus('正在檢查 ZIP，準備串流載入…');
+ setProgress(3);
+
+ // ZIP 含大型 OBJ 時優先走串流管線；小型 OBJ／其他格式保留原有載入器。
+ const streamed=await tryStreamingOBJ(file,true,token);
+ if(streamed || token!==loadingToken)return;
 
  const result = await prepareZip(file,token);
 
@@ -738,6 +964,11 @@ async function loadSingle(file,token){
 
  if(!supported.includes(format)){
   throw new Error('不支援的格式');
+ }
+
+ if(format==='obj'){
+  const streamed=await tryStreamingOBJ(file,false,token);
+  if(streamed || token!==loadingToken)return;
  }
 
  setStatus('正在讀取 '+format.toUpperCase());
@@ -1114,6 +1345,13 @@ function updateLighting(){
 $('shadowToggle').addEventListener('change',()=>{
  renderer.shadowMap.enabled = $('shadowToggle').checked;
  scheduleRender();
+});
+
+// 面板收合／展開
+$('panelToggle').addEventListener('click',()=>{
+ const collapsed=$('panel').classList.toggle('panel-collapsed');
+ $('panelToggle').textContent=collapsed?'☰':'收合面板　⌃';
+ $('panelToggle').setAttribute('aria-expanded',String(!collapsed));
 });
 
 // ==========================================
