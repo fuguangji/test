@@ -1042,11 +1042,13 @@ window.addEventListener('keydown',e=>{
  if(['KeyW','KeyA','KeyS','KeyD','Space','ControlLeft','ControlRight'].includes(e.code)){
   e.preventDefault();
   keys.add(e.code);
+  scheduleRender();
  }
 });
 
 window.addEventListener('keyup',e=>{
  keys.delete(e.code);
+ scheduleRender();
 });
 
 window.addEventListener('blur',()=>keys.clear());
@@ -1056,9 +1058,10 @@ function updateDroneMovement(delta){
 
  camera.getWorldDirection(viewDirection);
 
- // 前後方向只取水平分量：仰視／俯視不會改變飛行高度。
- forwardVector.set(viewDirection.x,0,viewDirection.z);
- if(forwardVector.lengthSq()>0.000001)forwardVector.normalize();
+ // 以攝影機偏航角決定水平前方；即使鏡頭垂直朝上／下仍可平移。
+ forwardVector.set(
+  -Math.sin(camera.rotation.y),0,-Math.cos(camera.rotation.y)
+ );
 
  // 水平右向量，與水平前進方向垂直。
  rightVector.set(-forwardVector.z,0,forwardVector.x);
