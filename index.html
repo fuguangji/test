@@ -56,6 +56,13 @@ input{display:none}
  overflow:hidden;border-radius:4px
 }
 #bar{height:100%;width:0;background:#85d8ff}
+.section{margin-top:13px;padding-top:10px;border-top:1px solid #344c65}
+.section-title{font-size:13px;font-weight:bold;margin-bottom:8px;color:#d9eafa}
+.control-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0;font-size:12px;color:#c3d5e5}
+.control-row output{min-width:36px;text-align:right;color:#85d8ff;font-variant-numeric:tabular-nums}
+input[type=range]{display:block;width:100%;height:16px;margin:4px 0 10px;accent-color:#69bfff}
+input[type=checkbox]{display:inline-block;accent-color:#69bfff;vertical-align:middle}
+.small-note{font-size:11px;color:#8fa9bf;line-height:1.5}
 </style>
 
 <script type="importmap">
@@ -85,6 +92,23 @@ input{display:none}
  <button id="axisBtn">座標軸 ON/OFF</button>
  <button id="fullBtn">全螢幕</button>
 
+ <div class="section">
+  <div class="section-title">光照模擬</div>
+  <div class="control-row"><label for="ambientRange">環境光</label><output id="ambientValue">0.65</output></div>
+  <input id="ambientRange" type="range" min="0" max="2" step="0.05" value="0.65">
+  <div class="control-row"><label for="directRange">方向光強度</label><output id="directValue">2.00</output></div>
+  <input id="directRange" type="range" min="0" max="5" step="0.05" value="2">
+  <div class="control-row"><label for="azimuthRange">光源方位角</label><output id="azimuthValue">45°</output></div>
+  <input id="azimuthRange" type="range" min="0" max="360" step="1" value="45">
+  <div class="control-row"><label for="elevationRange">光源高度角</label><output id="elevationValue">55°</output></div>
+  <input id="elevationRange" type="range" min="5" max="90" step="1" value="55">
+  <div class="control-row">
+   <label for="shadowToggle">即時陰影</label>
+   <input id="shadowToggle" type="checkbox">
+  </div>
+  <div class="small-note">陰影會增加 GPU 負擔；大型模型建議關閉。</div>
+ </div>
+
  <div id="drop">
   將模型或 ZIP 拖曳至此處
   <br>GLB / GLTF / OBJ / STL / PLY / FBX / DAE / 3MF
@@ -108,8 +132,10 @@ input{display:none}
 <div id="help">
  一般模式：拖曳旋轉、平移<br>
  滾輪：縮放<br>
- 探索模式：點擊「探索模式」鎖定滑鼠<br>
- 移動滑鼠：以攝影機自身為中心環視<br>
+ 探索模式：點擊按鈕鎖定滑鼠<br>
+ 滑鼠：控制攝影機朝向<br>
+ W/S：前進／後退，A/D：左右平移<br>
+ 空白鍵／Ctrl：垂直上升／下降<br>
  ESC：退出探索模式
 </div>
 
@@ -179,6 +205,7 @@ renderer.setPixelRatio(1);
 renderer.setSize(innerWidth,innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = false;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 document.body.appendChild(renderer.domElement);
 
@@ -205,10 +232,17 @@ controls.zoomSpeed = 1;
 // 3. 光源與輔助物件
 // ==========================================
 
-scene.add(new THREE.AmbientLight(0xffffff,1.5));
+const ambientLight = new THREE.AmbientLight(0xffffff,0.65);
+scene.add(ambientLight);
 
-const light = new THREE.DirectionalLight(0xffffff,1.2);
+const light = new THREE.DirectionalLight(0xffffff,2);
 light.position.set(10,20,10);
+light.castShadow = true;
+light.shadow.mapSize.set(1024,1024);
+light.shadow.bias = -0.00015;
+light.shadow.normalBias = 0.02;
+light.shadow.camera.near = 0.1;
+light.shadow.camera.far = 1000;
 scene.add(light);
 
 const grid = new THREE.GridHelper(
@@ -783,8 +817,8 @@ function installModel(object,name,format){
 
   mats.forEach(m=>materials.add(m));
 
-  child.castShadow = false;
-  child.receiveShadow = false;
+  child.castShadow = true;
+  child.receiveShadow = true;
 
   // 保留 Three.js 預設視錐剔除
   child.frustumCulled = true;
@@ -834,6 +868,17 @@ function installModel(object,name,format){
  );
 
  grid.scale.setScalar(gridSize/100);
+
+ // 讓陰影相機覆蓋目前模型範圍，避免大型模型被裁切。
+ const shadowExtent = Math.max(modelSize*1.5,5);
+ light.shadow.camera.left = -shadowExtent;
+ light.shadow.camera.right = shadowExtent;
+ light.shadow.camera.top = shadowExtent;
+ light.shadow.camera.bottom = -shadowExtent;
+ light.shadow.camera.far = Math.max(modelSize*6,50);
+ light.shadow.camera.updateProjectionMatrix();
+ light.target.position.set(0,0,0);
+ scene.add(light.target);
 
  axes.scale.setScalar(
   Math.max(modelSize/5,.01)
@@ -981,10 +1026,99 @@ $('exploreBtn').onclick=()=>{
 };
 
 // ==========================================
-// 14. 按鈕
+// 14. 無人機式自由飛行
+// ==========================================
+
+const keys = new Set();
+const moveDirection = new THREE.Vector3();
+const forwardVector = new THREE.Vector3();
+const rightVector = new THREE.Vector3();
+const viewDirection = new THREE.Vector3();
+
+const moveSpeed = () => Math.max(modelSize * 0.8, 1);
+
+window.addEventListener('keydown',e=>{
+ if(!exploring)return;
+ if(['KeyW','KeyA','KeyS','KeyD','Space','ControlLeft','ControlRight'].includes(e.code)){
+  e.preventDefault();
+  keys.add(e.code);
+ }
+});
+
+window.addEventListener('keyup',e=>{
+ keys.delete(e.code);
+});
+
+window.addEventListener('blur',()=>keys.clear());
+
+function updateDroneMovement(delta){
+ if(!exploring || keys.size===0)return;
+
+ camera.getWorldDirection(viewDirection);
+
+ // 前後方向只取水平分量：仰視／俯視不會改變飛行高度。
+ forwardVector.set(viewDirection.x,0,viewDirection.z);
+ if(forwardVector.lengthSq()>0.000001)forwardVector.normalize();
+
+ // 水平右向量，與水平前進方向垂直。
+ rightVector.set(-forwardVector.z,0,forwardVector.x);
+
+ moveDirection.set(0,0,0);
+ if(keys.has('KeyW'))moveDirection.add(forwardVector);
+ if(keys.has('KeyS'))moveDirection.sub(forwardVector);
+ if(keys.has('KeyD'))moveDirection.add(rightVector);
+ if(keys.has('KeyA'))moveDirection.sub(rightVector);
+ if(keys.has('Space'))moveDirection.y+=1;
+ if(keys.has('ControlLeft')||keys.has('ControlRight'))moveDirection.y-=1;
+
+ // 正規化可避免斜向或同時垂直移動時速度額外增加。
+ if(moveDirection.lengthSq()>1)moveDirection.normalize();
+ camera.position.addScaledVector(moveDirection,moveSpeed()*delta);
+}
+
+// ==========================================
+// 15. 光照控制
+// ==========================================
+
+function updateLighting(){
+ const ambient = Number($('ambientRange').value);
+ const intensity = Number($('directRange').value);
+ const azimuth = THREE.MathUtils.degToRad(Number($('azimuthRange').value));
+ const elevation = THREE.MathUtils.degToRad(Number($('elevationRange').value));
+
+ ambientLight.intensity = ambient;
+ light.intensity = intensity;
+
+ const radius = Math.max(modelSize*2,20);
+ light.position.set(
+  radius*Math.cos(elevation)*Math.cos(azimuth),
+  radius*Math.sin(elevation),
+  radius*Math.cos(elevation)*Math.sin(azimuth)
+ );
+
+ $('ambientValue').textContent = ambient.toFixed(2);
+ $('directValue').textContent = intensity.toFixed(2);
+ $('azimuthValue').textContent = $('azimuthRange').value+'°';
+ $('elevationValue').textContent = $('elevationRange').value+'°';
+
+ scheduleRender();
+}
+
+['ambientRange','directRange','azimuthRange','elevationRange'].forEach(id=>{
+ $(id).addEventListener('input',updateLighting);
+});
+
+$('shadowToggle').addEventListener('change',()=>{
+ renderer.shadowMap.enabled = $('shadowToggle').checked;
+ scheduleRender();
+});
+
+// ==========================================
+// 16. 按鈕
 // ==========================================
 
 $('reset').onclick=()=>{
+ keys.clear();
 
  if(!currentModel)return;
 
@@ -1050,6 +1184,8 @@ function render(now){
 
  const moving=exploring ? false : controls.update();
 
+ if(exploring)updateDroneMovement(delta);
+
  renderer.render(scene,camera);
 
  fpsFrames++;
@@ -1068,15 +1204,17 @@ function render(now){
 
  }
 
- if(moving||keys.size>0){
+ if(moving||(exploring&&keys.size>0)){
   scheduleRender();
  }
 
 }
 
 // ==========================================
-// 16. 視窗調整
+// 17. 視窗調整
 // ==========================================
+
+updateLighting();
 
 window.addEventListener('resize',()=>{
 
