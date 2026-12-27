@@ -787,22 +787,25 @@ function waitWorker(worker,type){
  });
 }
 
-async function streamSingleToWorker(file,worker){
+async function streamSingleToWorker(file,worker,progressStart=5,progressEnd=15){
  const reader=file.stream().getReader();
+ let loaded=0;
  try{
   while(true){
    const {value,done}=await reader.read();
    if(done)break;
+   loaded+=value.byteLength;
    const copy=value.slice();
    worker.postMessage({type:'chunk',buffer:copy.buffer},[copy.buffer]);
+   if(file.size)setProgress(progressStart+(progressEnd-progressStart)*loaded/file.size);
   }
  }finally{reader.releaseLock();}
 }
 
-async function streamZipOBJToWorker(file,worker){
+async function streamZipOBJToWorker(file,worker,progressStart=5,progressEnd=15){
  const {Unzip,UnzipInflate}=await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
  const reader=file.stream().getReader();
- let found=false, completed=false;
+ let found=false, completed=false, loaded=0;
  let resolveEntry,rejectEntry;
  const entryDone=new Promise((resolve,reject)=>{resolveEntry=resolve;rejectEntry=reject;});
  const unzip=new Unzip(entry=>{
@@ -822,7 +825,9 @@ async function streamZipOBJToWorker(file,worker){
  try{
   while(true){
    const {value,done}=await reader.read();
+   if(value)loaded+=value.byteLength;
    unzip.push(value||new Uint8Array(),done);
+   if(file.size)setProgress(progressStart+(progressEnd-progressStart)*loaded/file.size);
    if(done)break;
   }
  }finally{reader.releaseLock();}
@@ -833,10 +838,10 @@ async function streamZipOBJToWorker(file,worker){
 async function streamOBJPass(file,worker,isZip){
  worker.postMessage({type:'begin1'});
  if(isZip){
-  const found=await streamZipOBJToWorker(file,worker);
+  const found=await streamZipOBJToWorker(file,worker,3,12);
   if(!found)return null;
  }else{
-  await streamSingleToWorker(file,worker);
+  await streamSingleToWorker(file,worker,3,12);
  }
  const countedPromise=waitWorker(worker,'counted');
  worker.postMessage({type:'end1'});
@@ -846,10 +851,10 @@ async function streamOBJPass(file,worker,isZip){
 async function streamOBJPass2(file,worker,isZip,vertices,triangles,stride){
  worker.postMessage({type:'begin2',vertices,triangles,stride});
  if(isZip){
-  const found=await streamZipOBJToWorker(file,worker);
+  const found=await streamZipOBJToWorker(file,worker,12,88);
   if(!found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
  }else{
-  await streamSingleToWorker(file,worker);
+  await streamSingleToWorker(file,worker,12,88);
  }
  const geometryPromise=waitWorker(worker,'geometry');
  worker.postMessage({type:'end2'});
@@ -867,6 +872,12 @@ async function tryStreamingOBJ(file,isZip,token){
   const deviceGB=Number(navigator.deviceMemory)||4;
   const safeTriangleTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
   const sourceBytes=counts.vertices*12;
+  const sourceBudget=Math.min(256*1024*1024,deviceGB*64*1024*1024);
+  if(sourceBytes>sourceBudget){
+   setStatus('安全停止：僅 OBJ 頂點暫存就預估需要 '+(sourceBytes/1024/1024).toFixed(0)+' MiB，超過目前安全預算；未進行完整解析。');
+   setProgress(0);
+   return true;
+  }
   // OBJLoader 會建立大量 JS 暫存陣列；以每三角面 96 bytes 作保守估算。
   const predictedFullBytes=counts.triangles*96;
   const isLarge=counts.triangles>safeTriangleTarget || sourceBytes+predictedFullBytes>256*1024*1024;
