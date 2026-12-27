@@ -4,6 +4,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101722">
+<link rel="icon" href="data:,">
 <title>Fuguangji 3D Viewer 2.0</title>
 
 <style>
@@ -454,12 +456,9 @@ async function prepareZip(file,token){
  // GLB / STL / PLY / FBX / 3MF 使用二進位資料
  let modelData;
 
- if(modelExt==='glb' ||
-    modelExt==='stl' ||
-    modelExt==='ply' ||
-    modelExt==='fbx' ||
-    modelExt==='3mf'){
+ if(['glb','stl','ply','fbx','3mf'].includes(modelExt)){
 
+  // FBX 可能是大型二進位檔，保留 ArrayBuffer，避免轉成超大字串。
   modelData = await modelEntry.async('arraybuffer');
 
  }else{
@@ -747,6 +746,7 @@ async function loadSingle(file,token){
  let data;
 
  if(['glb','stl','ply','fbx','3mf'].includes(format)){
+  // FBXLoader 可直接解析二進位 ArrayBuffer。
   data = await file.arrayBuffer();
  }else{
   data = await file.text();
