@@ -111,9 +111,9 @@ input[type=checkbox]{display:inline-block;accent-color:#69bfff;vertical-align:mi
   <input id="elevationRange" type="range" min="5" max="90" step="1" value="55">
   <div class="control-row">
    <label for="shadowToggle">即時陰影</label>
-   <input id="shadowToggle" type="checkbox">
+   <input id="shadowToggle" type="checkbox" checked>
   </div>
-  <div class="small-note">陰影會增加 GPU 負擔；大型模型建議關閉。</div>
+  <div class="small-note">陰影預設開啟（完整顯示優先）；大型模型可能卡頓，可手動關閉。</div>
  </div>
 
  <div id="drop">
@@ -182,6 +182,12 @@ from 'three/addons/loaders/ColladaLoader.js';
 import { ThreeMFLoader }
 from 'three/addons/loaders/3MFLoader.js';
 
+import { TGALoader }
+from 'three/addons/loaders/TGALoader.js';
+
+import { DDSLoader }
+from 'three/addons/loaders/DDSLoader.js';
+
 import JSZip from
 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
 
@@ -210,12 +216,12 @@ const renderer = new THREE.WebGLRenderer({
  depth:true
 });
 
-// 顯示品質不主動降級：依裝置像素比渲染（上限 2，超過肉眼難辨但
-// GPU 負擔陡增）；大型模型可能因此卡頓，這是使用者要求的取捨。
-renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+// 顯示品質不主動降級：依裝置像素比渲染且不設上限（使用者要求
+// 「寧可卡住也不能有損」）；高 DPI＋大型模型可能卡頓。
+renderer.setPixelRatio(window.devicePixelRatio||1);
 renderer.setSize(innerWidth,innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.shadowMap.enabled = false;
+renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 document.body.appendChild(renderer.domElement);
@@ -269,6 +275,8 @@ scene.add(grid,axes);
 // ==========================================
 
 let currentModel = null;
+let currentMixer = null;
+let loadWarnings = [];
 let currentZipURLs = [];
 let currentFiles = new Map();
 let modelSize = 10;
@@ -694,7 +702,7 @@ function releaseURLs(){
 
 function disposeObject(object){
  object.traverse(child=>{
-  if(!child.isMesh)return;
+  if(!child.isMesh && !child.isLine && !child.isPoints)return;
 
   child.geometry?.dispose();
 
@@ -716,11 +724,27 @@ function disposeObject(object){
 }
 
 function disposeCurrentModel(){
+ if(currentMixer){
+  currentMixer.stopAllAction();
+  if(currentModel)currentMixer.uncacheRoot(currentModel);
+  currentMixer = null;
+ }
  if(currentModel){
   scene.remove(currentModel);
   disposeObject(currentModel);
   currentModel = null;
  }
+}
+
+function warningsSuffix(){
+ return loadWarnings.length
+  ? '；注意：'+[...new Set(loadWarnings)].join('；')
+  : '';
+}
+
+function animationCount(object){
+ const list = object?.userData?.animations || object?.animations;
+ return Array.isArray(list) ? list.length : 0;
 }
 
 function clearModel(){
@@ -743,10 +767,21 @@ function zipResolve(path,base=''){
 
  if(zipEntries.has(clean))return clean;
 
- const basename = clean.split('/').pop();
+ // MTL/模型引用路徑與 ZIP 內實際檔名常有大小寫差異（Windows 打包
+ // 常見）：精確比對失敗後依序退到不分大小寫全路徑、檔名比對，
+ // 避免貼圖靜默消失。
+ const lower = clean.toLowerCase();
+ for(const key of zipEntries.keys()){
+  if(key.toLowerCase()===lower)return key;
+ }
 
+ const basename = clean.split('/').pop();
  for(const key of zipEntries.keys()){
   if(key.split('/').pop()===basename)return key;
+ }
+ const baseLower = basename.toLowerCase();
+ for(const key of zipEntries.keys()){
+  if(key.split('/').pop().toLowerCase()===baseLower)return key;
  }
 
  return null;
@@ -767,8 +802,25 @@ async function makeZipURL(path){
  return url;
 }
 
-function makeManager(){
+function makeManager(token=loadingToken){
  const manager = new THREE.LoadingManager();
+
+ // OBJ+MTL 包常見 .tga 貼圖、部分遊戲資產用 .dds：TextureLoader
+ // 無法解碼會靜默無貼圖，註冊專用 Loader。
+ manager.addHandler(/\.tga$/i,new TGALoader(manager));
+ manager.addHandler(/\.dds$/i,new DDSLoader(manager));
+
+ // 外部資源載入失敗必須揭露，不靜默顯示無貼圖模型。
+ manager.onError=url=>{
+  if(token!==loadingToken)return;
+  let name=String(url);
+  for(const [key,value] of currentFiles){
+   if(value===url){name=key;break;}
+  }
+  name=name.split('/').pop().split('?')[0];
+  const msg='資源載入失敗：'+name;
+  if(!loadWarnings.includes(msg))loadWarnings.push(msg);
+ };
 
  // 外部資源（貼圖等）以完成數/總數回報實質進度。
  manager.onProgress=(url,loaded,total)=>{
@@ -796,10 +848,20 @@ function makeManager(){
   const direct = currentFiles.get(path);
   if(direct)return direct;
 
+  const lower = path.toLowerCase();
+  for(const [key,value] of currentFiles){
+   if(key.toLowerCase()===lower)return value;
+  }
+
   const basename = path.split('/').pop();
 
   for(const [key,value] of currentFiles){
    if(key.split('/').pop()===basename)return value;
+  }
+
+  const baseLower = basename.toLowerCase();
+  for(const [key,value] of currentFiles){
+   if(key.split('/').pop().toLowerCase()===baseLower)return value;
   }
 
   return url;
@@ -897,7 +959,7 @@ async function prepareZip(file,token,range={start:3,end:55},chosenPath=null){
 
     for(const line of mtlText.split(/\r?\n/)){
      const m = line.match(
-      /^\s*(?:map_\w+|bump|disp|decal)\s+(.+)$/i
+      /^\s*(?:map_\w+|bump|norm|disp|decal|refl)\s+(.+)$/i
      );
 
      if(m){
@@ -1002,6 +1064,11 @@ async function parseModel(
    // 若有多個場景，使用第一個主場景
    if(!object)throw new Error('GLTF 沒有可顯示場景');
 
+   // 動畫是模型的一部分：保留並在 installModel 播放，不靜默靜止。
+   if(gltf.animations && gltf.animations.length){
+    object.userData.animations = gltf.animations;
+   }
+
    break;
   }
 
@@ -1023,6 +1090,20 @@ async function parseModel(
    }
 
    object = loader.parse(data);
+
+   // OBJLoader 在有 MTL 時不會啟用 vertexColors，頂點色會被靜默
+   // 忽略；此路徑僅作串流失敗時的備援，仍補上一致行為。
+   object.traverse(child=>{
+    if(!child.isMesh || !child.geometry.attributes.color)return;
+    const mats=Array.isArray(child.material)?child.material:[child.material];
+    const fixed=mats.map(m=>{
+     if(!m || m.vertexColors)return m;
+     const clone=m.clone();
+     clone.vertexColors=true;
+     return clone;
+    });
+    child.material=Array.isArray(child.material)?fixed:fixed[0];
+   });
    break;
   }
 
@@ -1031,10 +1112,22 @@ async function parseModel(
    const loader = new STLLoader(manager);
    const geometry = loader.parse(data);
 
-   geometry.computeVertexNormals();
+   // STL 自帶 facet 法線（或 Magics 頂點色）：只在法線缺失或全零
+   // 時才重算，不無條件覆寫原始法線。
+   const normalAttr = geometry.attributes.normal;
+   let needNormals = !normalAttr;
+   if(normalAttr){
+    needNormals = true;
+    const arr = normalAttr.array;
+    for(let i=0;i<arr.length;i++){
+     if(arr[i]!==0){needNormals=false;break;}
+    }
+   }
+   if(needNormals)geometry.computeVertexNormals();
 
    const material = new THREE.MeshStandardMaterial({
     color:0xb9cbdc,
+    vertexColors:!!geometry.attributes.color,
     roughness:0.8
    });
 
@@ -1054,10 +1147,26 @@ async function parseModel(
    const material = new THREE.MeshStandardMaterial({
     color:0xb9cbdc,
     vertexColors:!!geometry.attributes.color,
+    transparent:geometry.attributes.color?.itemSize===4,
     roughness:0.85
    });
 
    object = new THREE.Mesh(geometry,material);
+
+   // PLYLoader 不支援 alpha 屬性與 TextureFile 外部貼圖：掃描
+   // header，有就揭露而非靜默忽略。
+   try{
+    const head=new TextDecoder('latin1').decode(
+     new Uint8Array(data,0,Math.min(data.byteLength,8192)));
+    const warnings=[];
+    if(/property\s+\w+\s+alpha\b/.test(head)){
+     warnings.push('PLY alpha 屬性不支援，已忽略透明度');
+    }
+    if(/TextureFile\s+\S+/.test(head)){
+     warnings.push('PLY 外部貼圖（TextureFile）不支援，未套用');
+    }
+    if(warnings.length)object.userData.loadWarnings=warnings;
+   }catch{}
    break;
   }
 
@@ -1073,6 +1182,9 @@ async function parseModel(
    const loader = new ColladaLoader(manager);
    const result = loader.parse(data,'');
    object = result.scene;
+   if(result.animations && result.animations.length){
+    object.userData.animations = result.animations;
+   }
    break;
   }
 
@@ -1100,20 +1212,30 @@ async function parseModel(
 // 使用者要求不要有損顯示：沒有抽稀預覽路徑，超預算只警告仍完整解析。
 
 const objWorkerSource = `
-let decoder, carry='', pass=0;
+let decoder, carry='', pendingLine='', pass=0;
 let counts, materials=[], materialSet=new Set(), mtllib=null;
-let srcPos, srcUV, srcNorm, vc=0, tc=0, nc=0;
+let srcPos, srcUV, srcNorm, srcColor, vc=0, tc=0, nc=0;
 let triangleCursor=0;
-let outPos, outNorm, outUV, outIndex, capUnique=0, uniqueCount=0, indexCount=0;
+let outPos, outNorm, outUV, outColor, outNormFlag, outIndex;
+let capUnique=0, uniqueCount=0, indexCount=0;
 let dedupA, dedupP, dedupS, groups=[], groupMaterial=undefined, groupStart=0, curMaterial=null;
 let hasUV=true, hasNormals=true, skipped=0, lastProgressTri=0;
+let hasVertexColors=false, curSmoothing=0, smoothingMode='flat';
+let linePos, lineColor, lineCursor=0, lineGroups=[], lineGroupMaterial=undefined, lineGroupStart=0;
+let pointPos, pointColor, pointCursor=0, pointGroups=[], pointGroupMaterial=undefined, pointGroupStart=0;
+let skippedLines=0, skippedPoints=0;
 
 function resetCounter(){
- counts={vertices:0,uvs:0,normals:0,triangles:0,corners:0};
+ counts={vertices:0,uvs:0,normals:0,triangles:0,corners:0,
+  lineSegments:0,points:0,unsupported:0,vertexColors:false,
+  colorVertices:0,facesWithNormals:0,facesWithoutNormals:0,
+  flatFaces:0,smoothFaces:0,smoothGroups:0};
  materials=[]; materialSet=new Set(); mtllib=null;
- decoder=new TextDecoder(); carry='';
- triangleCursor=0; lastProgressTri=0;
+ decoder=new TextDecoder(); carry=''; pendingLine='';
+ triangleCursor=0; lastProgressTri=0; curSmoothing=0; curMaterial=null;
 }
+
+let smoothGroupSet=new Set();
 
 function maybeProgress(){
  if(triangleCursor-lastProgressTri>=250000){
@@ -1129,17 +1251,44 @@ function ensureUnique(need){
  const p=new Float32Array(next*3); p.set(outPos.subarray(0,uniqueCount*3)); outPos=p;
  const n=new Float32Array(next*3); n.set(outNorm.subarray(0,uniqueCount*3)); outNorm=n;
  const u=new Float32Array(next*2); u.set(outUV.subarray(0,uniqueCount*2)); outUV=u;
+ if(hasVertexColors){
+  const c=new Float32Array(next*3);
+  c.set(outColor.subarray(0,uniqueCount*3));
+  outColor=c;
+ }
+ const f=new Uint8Array(next); f.set(outNormFlag.subarray(0,uniqueCount)); outNormFlag=f;
  capUnique=next;
 }
 
 function fastSplit(t){
- return (t.indexOf('\t')<0 && t.indexOf('  ')<0) ? t.split(' ') : t.split(/\\s+/);
+ return (t.indexOf('\t')<0 && t.indexOf('  ')<0) ? t.split(' ') : t.split(/\s+/);
 }
 
-function addCorner(vi,ti,ni){
- // 常見的 v/vt/vn 索引對齊或純位置情況用數值鍵，避免大量字串鍵。
+// 計算 token 數（上限 8）：v 行有 7 個以上 token 表示帶頂點色。
+function countTokens(t){
+ let n=0, inTok=false;
+ for(let i=0;i<t.length;i++){
+  const c=t.charCodeAt(i);
+  if(c===32 || c===9){inTok=false;}
+  else if(!inTok){inTok=true; n++; if(n>=8)break;}
+ }
+ return n;
+}
+
+function srgbToLinear(x){
+ x=Math.min(1,Math.max(0,x));
+ return x<=0.04045 ? x/12.92 : Math.pow((x+0.055)/1.055,2.4);
+}
+
+function addCorner(vi,ti,ni,serial){
+ // 去重鍵：有原始法線時平滑群組不影響；缺法線時依平滑模式分鍵，
+ // 讓平滑群組邊界與 flat 面不被錯誤平滑（見 smoothingMode）。
  let map,key;
- if(ti===vi && ni===vi){map=dedupA;key=vi;}
+ if(ni<0 && smoothingMode==='mixed' && curSmoothing===0){
+  map=dedupS; key='flat'+serial;
+ }else if(ni<0 && smoothingMode!=='flat' && smoothingMode!=='none'){
+  map=dedupS; key=vi+'/'+ti+'/-1/s'+curSmoothing;
+ }else if(ti===vi && ni===vi){map=dedupA;key=vi;}
  else if(ti<0 && ni<0){map=dedupP;key=vi;}
  else{map=dedupS;key=vi+'/'+ti+'/'+ni;}
  let idx=map.get(key);
@@ -1151,19 +1300,29 @@ function addCorner(vi,ti,ni){
  outPos[idx*3]=srcPos[vi*3];
  outPos[idx*3+1]=srcPos[vi*3+1];
  outPos[idx*3+2]=srcPos[vi*3+2];
+ if(hasVertexColors){
+  outColor[idx*3]=srcColor[vi*3];
+  outColor[idx*3+1]=srcColor[vi*3+1];
+  outColor[idx*3+2]=srcColor[vi*3+2];
+ }
  if(ti>=0){ outUV[idx*2]=srcUV[ti*2]; outUV[idx*2+1]=srcUV[ti*2+1]; }
  if(ni>=0){
   outNorm[idx*3]=srcNorm[ni*3];
   outNorm[idx*3+1]=srcNorm[ni*3+1];
   outNorm[idx*3+2]=srcNorm[ni*3+2];
+  outNormFlag[idx]=1;
  }
  return idx;
 }
 
 function resolveIndex(raw,count){
  const n=parseInt(raw,10);
- if(!n)return -1;
+ if(!n)return -2;
  return n>0?n-1:count+n;
+}
+
+function pushGroup(list,material,start,end){
+ if(end>start)list.push({start:start,count:end-start,material:material});
 }
 
 function lineParse(line){
@@ -1174,13 +1333,34 @@ function lineParse(line){
  const ws1=c1===' '||c1==='\t';
 
  if(c0==='v' && ws1){
-  if(pass===1){counts.vertices++;return;}
+  if(pass===1){
+   counts.vertices++;
+   if(countTokens(t)>=7){
+    counts.vertexColors=true;
+    counts.colorVertices++;
+   }
+   return;
+  }
   const a=fastSplit(t);
-  const i=vc++*3;
+  const vi=vc++;
+  const i=vi*3;
   if(i+2<srcPos.length){
-   srcPos[i]=Number(a[1])||0;
-   srcPos[i+1]=Number(a[2])||0;
-   srcPos[i+2]=Number(a[3])||0;
+   let x=Number(a[1])||0, y=Number(a[2])||0, z=Number(a[3])||0;
+   // v x y z w：齊次座標，w 不為 1 時須除回。
+   if(a.length===5){
+    const w=Number(a[4]);
+    if(w && w!==1){x/=w; y/=w; z/=w;}
+   }
+   srcPos[i]=x; srcPos[i+1]=y; srcPos[i+2]=z;
+   // v x y z r g b：頂點色（與 OBJLoader 一致做 sRGB→linear；
+   // 大於 1 視為 0-255 寫法先正規化）。
+   if(hasVertexColors && a.length>=7){
+    let r=Number(a[4])||0, g=Number(a[5])||0, b=Number(a[6])||0;
+    if(r>1 || g>1 || b>1){r/=255; g/=255; b/=255;}
+    srcColor[i]=srgbToLinear(r);
+    srcColor[i+1]=srgbToLinear(g);
+    srcColor[i+2]=srgbToLinear(b);
+   }
   }
   return;
  }
@@ -1212,23 +1392,103 @@ function lineParse(line){
     materialSet.add(name);
     materials.push(name);
    }
-  }else{
-   curMaterial=name;
   }
+  curMaterial=name;
   return;
  }
  if(c0==='m' && t.startsWith('mtllib') && (t.length===6||t[6]===' '||t[6]==='\t')){
-  if(pass===1)mtllib=t.slice(6).trim().replace(/^["']|["']$/g,'');
+  if(pass===1)mtllib=t.slice(6).trim();
   return;
  }
- if(c0!=='f' || !ws1)return;
+ if(c0==='s' && (t.length===1 || ws1)){
+  // 平滑群組：s off / s 0 為平面，s N 為平滑群組，裸 s 視為開啟。
+  const value=t.slice(1).trim().toLowerCase();
+  if(value==='')curSmoothing=1;
+  else if(value==='off' || value==='0')curSmoothing=0;
+  else curSmoothing=parseInt(value,10)||0;
+  return;
+ }
+ if(c0==='l' && ws1){
+  const a=t.split(/\s+/).slice(1);
+  if(pass===1){
+   if(a.length>=2)counts.lineSegments+=a.length-1;
+   return;
+  }
+  let prev=-1;
+  for(let j=0;j<a.length;j++){
+   const slash=a[j].indexOf('/');
+   const vi=resolveIndex(slash<0?a[j]:a[j].slice(0,slash),vc);
+   if(vi<0 || vi>=vc){skippedLines++; prev=-1; continue;}
+   if(prev>=0){
+    if(curMaterial!==lineGroupMaterial){
+     pushGroup(lineGroups,lineGroupMaterial,lineGroupStart,lineCursor);
+     lineGroupMaterial=curMaterial;
+     lineGroupStart=lineCursor;
+    }
+    for(const v of [prev,vi]){
+     linePos[lineCursor*3]=srcPos[v*3];
+     linePos[lineCursor*3+1]=srcPos[v*3+1];
+     linePos[lineCursor*3+2]=srcPos[v*3+2];
+     if(hasVertexColors){
+      lineColor[lineCursor*3]=srcColor[v*3];
+      lineColor[lineCursor*3+1]=srcColor[v*3+1];
+      lineColor[lineCursor*3+2]=srcColor[v*3+2];
+     }
+     lineCursor++;
+    }
+   }
+   prev=vi;
+  }
+  return;
+ }
+ if(c0==='p' && ws1){
+  const a=t.split(/\s+/).slice(1);
+  if(pass===1){counts.points+=a.length;return;}
+  for(let j=0;j<a.length;j++){
+   const slash=a[j].indexOf('/');
+   const vi=resolveIndex(slash<0?a[j]:a[j].slice(0,slash),vc);
+   if(vi<0 || vi>=vc){skippedPoints++;continue;}
+   if(curMaterial!==pointGroupMaterial){
+    pushGroup(pointGroups,pointGroupMaterial,pointGroupStart,pointCursor);
+    pointGroupMaterial=curMaterial;
+    pointGroupStart=pointCursor;
+   }
+   pointPos[pointCursor*3]=srcPos[vi*3];
+   pointPos[pointCursor*3+1]=srcPos[vi*3+1];
+   pointPos[pointCursor*3+2]=srcPos[vi*3+2];
+   if(hasVertexColors){
+    pointColor[pointCursor*3]=srcColor[vi*3];
+    pointColor[pointCursor*3+1]=srcColor[vi*3+1];
+    pointColor[pointCursor*3+2]=srcColor[vi*3+2];
+   }
+   pointCursor++;
+  }
+  return;
+ }
+ const isFace=(c0==='f' && ws1) || (c0==='f' && c1==='o' && (t[2]===' '||t[2]==='\t'));
+ if(!isFace){
+  // 自由曲面等不支援元素：計數揭露，不靜默丟棄。
+  if(pass===1 && /^(curv2?|surf|sp|end|deg|bmat|step|ctech|stech|vp|usemap|mg)\b/.test(t)){
+   counts.unsupported++;
+  }
+  return;
+ }
 
- const a=t.split(/\\s+/).slice(1);
+ const a=t.split(/\s+/).slice(1);
  if(a.length<3)return;
 
  if(pass===1){
   counts.triangles+=a.length-2;
   counts.corners+=(a.length-2)*3;
+  const tok=a[0];
+  const s1=tok.indexOf('/');
+  const s2=s1<0?-1:tok.indexOf('/',s1+1);
+  if(s2>=0 && s2+1<tok.length)counts.facesWithNormals++;
+  else counts.facesWithoutNormals++;
+  if(curSmoothing>0){
+   counts.smoothFaces++;
+   smoothGroupSet.add(curSmoothing);
+  }else counts.flatFaces++;
   triangleCursor=counts.triangles;
   maybeProgress();
   return;
@@ -1256,22 +1516,22 @@ function lineParse(line){
   if(j===1){pv=vi;pt=ti;pn=ni;continue;}
   const valid=
    fv>=0&&fv<vc&&pv>=0&&pv<vc&&vi>=0&&vi<vc&&
-   ft<tc&&pt<tc&&ti<tc&&fn<nc&&pn<nc&&ni<nc;
+   ft>=-1&&ft<tc&&pt>=-1&&pt<tc&&ti>=-1&&ti<tc&&
+   fn>=-1&&fn<nc&&pn>=-1&&pn<nc&&ni>=-1&&ni<nc;
   if(!valid){
    skipped++;
   }else{
    if(curMaterial!==groupMaterial){
-    if(indexCount>groupStart){
-     groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
-    }
+    pushGroup(groups,groupMaterial,groupStart,indexCount);
     groupMaterial=curMaterial;
     groupStart=indexCount;
    }
    if(ft<0||pt<0||ti<0)hasUV=false;
    if(fn<0||pn<0||ni<0)hasNormals=false;
-   outIndex[indexCount++]=addCorner(fv,ft,fn);
-   outIndex[indexCount++]=addCorner(pv,pt,pn);
-   outIndex[indexCount++]=addCorner(vi,ti,ni);
+   const base=indexCount;
+   outIndex[indexCount++]=addCorner(fv,ft,fn,base);
+   outIndex[indexCount++]=addCorner(pv,pt,pn,base+1);
+   outIndex[indexCount++]=addCorner(vi,ti,ni,base+2);
   }
   pv=vi;pt=ti;pn=ni;
   triangleCursor++;
@@ -1282,57 +1542,125 @@ function lineParse(line){
 function consume(bytes,final){
  const text=decoder.decode(bytes||new Uint8Array(),{stream:!final});
  const all=carry+text;
- const lines=all.split(/\\r?\\n/);
+ const lines=all.split(/\r?\n/);
  carry=final?'':lines.pop();
- for(const line of lines)lineParse(line);
- if(final && carry){lineParse(carry);carry='';}
+ for(const raw of lines){
+  // 行尾反斜線為續行：與下一行合併成同一邏輯行。
+  if(raw.endsWith('\\')){
+   pendingLine+=raw.slice(0,-1);
+   continue;
+  }
+  lineParse(pendingLine+raw);
+  pendingLine='';
+ }
+ if(final){
+  const rest=pendingLine+carry;
+  pendingLine=''; carry='';
+  if(rest)lineParse(rest);
+ }
+}
+
+// 缺法線的角以面法線累積補算（平滑群組內平均、flat 面各自獨立），
+// 不留零法線造成黑面；原始法線不更動。
+function fillMissingNormals(){
+ let filled=0;
+ for(let i=0;i<indexCount;i+=3){
+  const ia=outIndex[i], ib=outIndex[i+1], ic=outIndex[i+2];
+  if(outNormFlag[ia] && outNormFlag[ib] && outNormFlag[ic])continue;
+  const ax=outPos[ia*3], ay=outPos[ia*3+1], az=outPos[ia*3+2];
+  const abx=outPos[ib*3]-ax, aby=outPos[ib*3+1]-ay, abz=outPos[ib*3+2]-az;
+  const acx=outPos[ic*3]-ax, acy=outPos[ic*3+1]-ay, acz=outPos[ic*3+2]-az;
+  const nx=aby*acz-abz*acy, ny=abz*acx-abx*acz, nz=abx*acy-aby*acx;
+  for(const idx of [ia,ib,ic]){
+   if(outNormFlag[idx])continue;
+   outNorm[idx*3]+=nx;
+   outNorm[idx*3+1]+=ny;
+   outNorm[idx*3+2]+=nz;
+  }
+ }
+ for(let idx=0;idx<uniqueCount;idx++){
+  if(outNormFlag[idx])continue;
+  const x=outNorm[idx*3], y=outNorm[idx*3+1], z=outNorm[idx*3+2];
+  const len=Math.sqrt(x*x+y*y+z*z);
+  if(len>0){
+   outNorm[idx*3]=x/len;
+   outNorm[idx*3+1]=y/len;
+   outNorm[idx*3+2]=z/len;
+   filled++;
+  }
+ }
+ return filled;
 }
 
 onmessage=e=>{
  const m=e.data;
  try{
-  if(m.type==='begin1'){pass=1;resetCounter();return;}
+  if(m.type==='begin1'){
+   pass=1; smoothGroupSet=new Set(); resetCounter(); return;
+  }
   if(m.type==='begin2'){
    pass=2;
    vc=0;tc=0;nc=0;triangleCursor=0;lastProgressTri=0;skipped=0;
-   decoder=new TextDecoder();carry='';
+   skippedLines=0;skippedPoints=0;curSmoothing=0;curMaterial=null;
+   decoder=new TextDecoder();carry='';pendingLine='';
+   hasVertexColors=!!m.hasVertexColors;
+   smoothingMode=m.smoothingMode||'flat';
    srcPos=new Float32Array(m.vertices*3);
    srcUV=new Float32Array(m.uvs*2);
    srcNorm=new Float32Array(m.normals*3);
-   capUnique=Math.min(m.corners,Math.max(65536,m.uniqueEst||m.vertices));
+   srcColor=hasVertexColors?new Float32Array(m.vertices*3).fill(1):null;
+   capUnique=Math.min(Math.max(m.corners,1),Math.max(65536,m.uniqueEst||m.vertices));
    outPos=new Float32Array(capUnique*3);
    outNorm=new Float32Array(capUnique*3);
    outUV=new Float32Array(capUnique*2);
+   outColor=hasVertexColors?new Float32Array(capUnique*3):new Float32Array(0);
+   outNormFlag=new Uint8Array(capUnique);
    outIndex=new Uint32Array(m.corners);
    uniqueCount=0;indexCount=0;
    dedupA=new Map();dedupP=new Map();dedupS=new Map();
-   groups=[];groupMaterial=undefined;groupStart=0;curMaterial=null;
+   groups=[];groupMaterial=undefined;groupStart=0;
+   linePos=new Float32Array((m.lineSegments||0)*2*3);
+   lineColor=hasVertexColors?new Float32Array((m.lineSegments||0)*2*3):new Float32Array(0);
+   lineCursor=0;lineGroups=[];lineGroupMaterial=undefined;lineGroupStart=0;
+   pointPos=new Float32Array((m.points||0)*3);
+   pointColor=hasVertexColors?new Float32Array((m.points||0)*3):new Float32Array(0);
+   pointCursor=0;pointGroups=[];pointGroupMaterial=undefined;pointGroupStart=0;
    hasUV=true;hasNormals=true;
    return;
   }
   if(m.type==='chunk'){consume(new Uint8Array(m.buffer),false);return;}
   if(m.type==='end1'){
    consume(null,true);
+   counts.smoothGroups=smoothGroupSet.size;
    postMessage({type:'counted',counts:counts,materials:materials,mtllib:mtllib});
    return;
   }
   if(m.type==='end2'){
    consume(null,true);
-   if(indexCount>groupStart){
-    groups.push({start:groupStart,count:indexCount-groupStart,material:groupMaterial});
-   }
+   pushGroup(groups,groupMaterial,groupStart,indexCount);
+   pushGroup(lineGroups,lineGroupMaterial,lineGroupStart,lineCursor);
+   pushGroup(pointGroups,pointGroupMaterial,pointGroupStart,pointCursor);
+   const normalFilled=hasNormals?0:fillMissingNormals();
    // 直接 transfer 原始 buffer（容量可能大於有效長度），主執行緒以
    // 有效長度建 view；避免 .slice() 複製造成的峰值記憶體翻倍。
    postMessage({
     type:'geometryFull',
     position:outPos.buffer,normal:outNorm.buffer,
-    uv:outUV.buffer,index:outIndex.buffer,
+    uv:outUV.buffer,color:outColor.buffer,index:outIndex.buffer,
     vertices:uniqueCount,indexCount:indexCount,
     triangles:indexCount/3,groups:groups,
-    hasUV:hasUV,hasNormals:hasNormals,uvCount:tc,normalCount:nc,skipped:skipped
-   },[outPos.buffer,outNorm.buffer,outUV.buffer,outIndex.buffer]);
-   dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outIndex=null;
-   srcPos=srcUV=srcNorm=null;
+    hasUV:hasUV,hasNormals:hasNormals,uvCount:tc,normalCount:nc,skipped:skipped,
+    hasVertexColors:hasVertexColors,smoothingMode:smoothingMode,
+    normalFilled:normalFilled,
+    linePosition:linePos.buffer,lineColor:lineColor.buffer,
+    lineVertices:lineCursor,lineGroups:lineGroups,skippedLines:skippedLines,
+    pointPosition:pointPos.buffer,pointColor:pointColor.buffer,
+    pointVertices:pointCursor,pointGroups:pointGroups,skippedPoints:skippedPoints
+   },[outPos.buffer,outNorm.buffer,outUV.buffer,outColor.buffer,outIndex.buffer,
+      linePos.buffer,lineColor.buffer,pointPos.buffer,pointColor.buffer]);
+   dedupA=dedupP=dedupS=null;outPos=outNorm=outUV=outColor=outIndex=null;
+   outNormFlag=null;srcPos=srcUV=srcNorm=srcColor=null;
+   linePos=lineColor=pointPos=pointColor=null;
   }
  }catch(error){
   postMessage({type:'workerError',message:String(error && error.message || error)});
@@ -1422,14 +1750,14 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
  const reader=file.stream().getReader();
  let found=false,completed=false,loaded=0;
  let objBytes=0,assetBytes=0,abortError=null;
- let mtlText=null,mtlBytes=0,mtlStarted=false;
+ const mtlTexts=new Map();
  const textures=new Map();
  let textureBytes=0;
  const pending=[];
  let resolveEntry,rejectEntry;
  const entryDone=new Promise((resolve,reject)=>{resolveEntry=resolve;rejectEntry=reject;});
  entryDone.catch(()=>{}); // 中止路徑由主迴圈 throw，避免 unhandled rejection
- const imageExts=['png','jpg','jpeg','webp','gif','bmp'];
+ const imageExts=['png','jpg','jpeg','webp','gif','bmp','tga','dds','avif','svg'];
  const countAsset=n=>{
   assetBytes+=n;
   if(assetBytes>maxAssetBytes && !abortError){
@@ -1467,27 +1795,28 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
    return;
   }
   if(!options.collectAssets)return;
-  if(entryExt==='mtl' && !mtlStarted){
-   const wantMtl=!options.mtlName ||
-    entryName===options.mtlName ||
-    entryName.split('/').pop()===options.mtlName.split('/').pop();
-   if(!wantMtl)return;
-   mtlStarted=true;
+  if(entryExt==='mtl'){
+   // 收集全部 MTL：mtllib 可宣告多個檔案，名稱比對在組裝時做
+   // （含大小寫不敏感），不在解壓階段先丟掉。
    const parts=[];
-   entry.ondata=(err,data,final)=>{
-    if(err)return;
-    if(data && data.length){
-     countAsset(data.length);
-     parts.push(data.slice());
-     mtlBytes+=data.length;
-    }
-    if(final){
-     const all=new Uint8Array(mtlBytes);
-     let offset=0;
-     for(const part of parts){all.set(part,offset);offset+=part.length;}
-     mtlText=new TextDecoder().decode(all);
-    }
-   };
+   let size=0;
+   const done=new Promise(resolve=>{
+    entry.ondata=(err,data,final)=>{
+     if(!err && data && data.length){
+      countAsset(data.length);
+      parts.push(data.slice());
+      size+=data.length;
+     }
+     if(final){
+      const all=new Uint8Array(size);
+      let offset=0;
+      for(const part of parts){all.set(part,offset);offset+=part.length;}
+      mtlTexts.set(entryName,new TextDecoder().decode(all));
+      resolve();
+     }
+    };
+   });
+   pending.push(done);
    entry.start();
    return;
   }
@@ -1529,16 +1858,16 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
   throw error;
  }finally{reader.releaseLock();}
  if(abortError)throw abortError;
- if(!found)return {found:false,mtlText:null,textures,objBytes};
+ if(!found)return {found:false,mtlTexts,textures,objBytes};
  await entryDone;
  await Promise.all(pending);
  if(abortError)throw abortError;
- return {found:true,mtlText,textures,objBytes};
+ return {found:true,mtlTexts,textures,objBytes};
 }
 
 async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
  worker.postMessage({type:'begin1'});
- let assets={found:true,mtlText:null,textures:new Map()};
+ let assets={found:true,mtlTexts:new Map(),textures:new Map()};
  if(isZip){
   assets=await streamZipOBJToWorker(file,worker,token,progress,
    {...zipOptions,collectAssets:false});
@@ -1554,7 +1883,7 @@ async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
 
 async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,beginMsg,zipOptions,onReadDone){
  worker.postMessage(beginMsg);
- let assets={found:true,mtlText:null,textures:new Map()};
+ let assets={found:true,mtlTexts:new Map(),textures:new Map()};
  if(isZip){
   assets=await streamZipOBJToWorker(file,worker,token,progress,zipOptions);
   if(!assets.found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
@@ -1574,27 +1903,91 @@ const defaultPalette=[
  0xe3d27a,0x7fb2e0,0xb5d66e,0xe08a7a
 ];
 
-function defaultMaterial(index){
- return new THREE.MeshStandardMaterial({
+// 無 MTL 時的預設材質與 MTLLoader 同為 MeshPhongMaterial，
+// 避免同一模型有/無 MTL 的材質光照反應不一致。
+function defaultMaterial(index,options={}){
+ return new THREE.MeshPhongMaterial({
   color:defaultPalette[index%defaultPalette.length],
-  roughness:0.85,metalness:0
+  vertexColors:!!options.vertexColors,
+  flatShading:!!options.flatShading
  });
 }
 
-// 大檔案完整幾何組裝：索引式 BufferGeometry＋usemtl groups＋MTL/預設材質。
-function buildFullOBJ(result,materialNames,assets,isZip){
+// mtllib 可宣告多個檔案（空白分隔，檔名可加引號）。
+function parseMtllibNames(mtllib){
+ if(!mtllib)return [];
+ const names=[];
+ const re=/"([^"]+)"|'([^']+)'|(\S+)/g;
+ let m;
+ while((m=re.exec(mtllib))!==null){
+  names.push(m[1]||m[2]||m[3]);
+ }
+ return names;
+}
+
+function findMtlText(mtlTexts,name){
+ const clean=norm(name);
+ if(mtlTexts.has(clean))return mtlTexts.get(clean);
+ const lower=clean.toLowerCase();
+ for(const [key,value] of mtlTexts){
+  if(key.toLowerCase()===lower)return value;
+ }
+ const base=clean.split('/').pop().toLowerCase();
+ for(const [key,value] of mtlTexts){
+  if(key.split('/').pop().toLowerCase()===base)return value;
+ }
+ return null;
+}
+
+// 掃描 MTL：illum 逐材質記錄；MTLLoader 不支援的屬性收集揭露，
+// 不靜默忽略（Ka、Ni、Tf、refl、map_Ka、decal、sharpness 等）。
+function scanMtl(text,illumByName,unsupported){
+ let current=null;
+ for(const rawLine of text.split(/\r?\n/)){
+  const line=rawLine.trim();
+  if(!line || line[0]==='#')continue;
+  const sp=line.search(/\s/);
+  const key=(sp<0?line:line.slice(0,sp)).toLowerCase();
+  const rest=sp<0?'':line.slice(sp).trim();
+  if(key==='newmtl'){current=rest;continue;}
+  if(key==='illum' && current){
+   illumByName.set(current,parseInt(rest,10));
+  }else if(['ka','ni','tf','refl','map_ka','decal','sharpness'].includes(key)){
+   unsupported.add(key);
+  }
+  if(key.startsWith('map_') || key==='bump' || key==='norm' || key==='disp'){
+   for(const opt of ['-clamp','-blendu','-blendv','-texres','-cc','-imfchan']){
+    if(rest.split(/\s+/).includes(opt))unsupported.add('貼圖選項 '+opt);
+   }
+  }
+ }
+}
+
+// 完整幾何組裝：索引式 BufferGeometry＋usemtl groups＋MTL/預設材質，
+// 另含線段（l）與點（p）物件。所有 OBJ 統一走此路徑，顯示結果
+// 不因檔案大小而不同。
+function buildFullOBJ(result,materialNames,assets,isZip,info={}){
+ const flatShading=result.smoothingMode==='flat' &&
+  (info.counts?.facesWithoutNormals||0)>0;
+ const vertexColors=!!result.hasVertexColors;
  const geometry=new THREE.BufferGeometry();
  // Worker transfer 的是容量 buffer，以有效長度建 view，count 才正確。
  geometry.setAttribute('position',
   new THREE.BufferAttribute(
    new Float32Array(result.position,0,result.vertices*3),3));
- // 部分角缺 UV/法線時仍保留整組屬性（缺失處為零），不整組丟棄。
+ if(vertexColors){
+  geometry.setAttribute('color',
+   new THREE.BufferAttribute(
+    new Float32Array(result.color,0,result.vertices*3),3));
+ }
+ // 部分角缺 UV 時仍保留整組屬性（缺失處為零），不整組丟棄；
+ // 法線缺失處已由 Worker 以面法線補算，一律掛上。
  if(result.uvCount>0){
   geometry.setAttribute('uv',
    new THREE.BufferAttribute(
     new Float32Array(result.uv,0,result.vertices*2),2));
  }
- if(result.normalCount>0){
+ if(result.indexCount>0){
   geometry.setAttribute('normal',
    new THREE.BufferAttribute(
     new Float32Array(result.normal,0,result.vertices*3),3));
@@ -1602,23 +1995,76 @@ function buildFullOBJ(result,materialNames,assets,isZip){
  geometry.setIndex(new THREE.BufferAttribute(
   new Uint32Array(result.index,0,result.indexCount),1));
 
+ // MTL 解析：依 mtllib 宣告順序合併多個檔案；未宣告但 ZIP 內
+ // 只有一個 MTL 時自動套用並揭露；宣告卻找不到的逐一揭露。
  let mtlMaterials=null;
- if(assets && assets.mtlText){
-  // 貼圖 Blob 註冊進虛擬資源表，讓 MTLLoader 的貼圖請求能解析。
-  for(const [path,blob] of assets.textures){
-   const url=URL.createObjectURL(blob);
-   currentZipURLs.push(url);
-   currentFiles.set(path,url);
+ const missingMtl=[];
+ let autoMtl=null;
+ const illumByName=new Map();
+ const unsupportedMtl=new Set();
+ const mtlTexts=assets?.mtlTexts;
+ if(mtlTexts && mtlTexts.size){
+  const declared=parseMtllibNames(info.mtllib);
+  const texts=[];
+  if(declared.length){
+   for(const name of declared){
+    const text=findMtlText(mtlTexts,name);
+    if(text===null)missingMtl.push(name);
+    else texts.push(text);
+   }
+  }else if(mtlTexts.size===1){
+   autoMtl=[...mtlTexts.keys()][0];
+   texts.push(mtlTexts.get(autoMtl));
   }
-  const creator=new MTLLoader(makeManager()).parse(assets.mtlText,'');
-  creator.preload();
-  mtlMaterials=creator.materials;
+  if(texts.length){
+   // 貼圖 Blob 註冊進虛擬資源表，讓 MTLLoader 的貼圖請求能解析。
+   for(const [path,blob] of assets.textures){
+    const url=URL.createObjectURL(blob);
+    currentZipURLs.push(url);
+    currentFiles.set(path,url);
+   }
+   mtlMaterials={};
+   for(const text of texts){
+    scanMtl(text,illumByName,unsupportedMtl);
+    const creator=new MTLLoader(makeManager(info.token)).parse(text,'');
+    creator.preload();
+    Object.assign(mtlMaterials,creator.materials);
+   }
+  }
  }
 
- const materials=materialNames.map((name,i)=>
-  (mtlMaterials && mtlMaterials[name]) || defaultMaterial(i));
+ const unmatched=[];
+ const materials=materialNames.map((name,i)=>{
+  const fromMtl=mtlMaterials && mtlMaterials[name];
+  if(!fromMtl){
+   if(mtlMaterials)unmatched.push(name);
+   return defaultMaterial(i,{vertexColors,flatShading});
+  }
+  let material=fromMtl.clone();
+  material.vertexColors=vertexColors;
+  material.flatShading=flatShading;
+  const illum=illumByName.get(name);
+  if(illum===0){
+   // illum 0：常數色、不受光照。
+   const basic=new THREE.MeshBasicMaterial({
+    name:material.name,
+    color:material.color,
+    map:material.map||null,
+    alphaMap:material.alphaMap||null,
+    opacity:material.opacity,
+    transparent:material.transparent,
+    side:material.side,
+    vertexColors
+   });
+   material=basic;
+  }else if(illum===1){
+   // illum 1：只有漫反射，無鏡面高光。
+   if(material.specular)material.specular.setRGB(0,0,0);
+  }
+  return material;
+ });
  const fallbackIndex=materials.length;
- materials.push(defaultMaterial(fallbackIndex));
+ materials.push(defaultMaterial(fallbackIndex,{vertexColors,flatShading}));
 
  geometry.clearGroups();
  for(const group of result.groups){
@@ -1627,23 +2073,71 @@ function buildFullOBJ(result,materialNames,assets,isZip){
    : materialNames.indexOf(group.material);
   geometry.addGroup(group.start,group.count,idx<0?fallbackIndex:idx);
  }
- if(!result.groups.length){
+ if(!result.groups.length && result.indexCount>0){
   geometry.addGroup(0,result.indexCount,fallbackIndex);
  }
 
- const mesh=new THREE.Mesh(geometry,materials);
  const group=new THREE.Group();
- group.add(mesh);
- return {object:group,usedMTL:!!mtlMaterials};
+ if(result.indexCount>0){
+  group.add(new THREE.Mesh(geometry,materials));
+ }
+
+ // 線段與點：材質色取 MTL Kd（無則預設色盤），頂點色照掛。
+ const primitiveMaterial=(name,i,isPoints)=>{
+  const fromMtl=mtlMaterials && name && mtlMaterials[name];
+  const color=fromMtl
+   ? fromMtl.color.clone()
+   : new THREE.Color(defaultPalette[i%defaultPalette.length]);
+  return isPoints
+   ? new THREE.PointsMaterial({color,vertexColors,size:2,sizeAttenuation:false})
+   : new THREE.LineBasicMaterial({color,vertexColors});
+ };
+ const addPrimitive=(positions,colors,count,primGroups,isPoints)=>{
+  if(!count)return;
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(
+   new Float32Array(positions,0,count*3),3));
+  if(vertexColors){
+   geo.setAttribute('color',new THREE.BufferAttribute(
+    new Float32Array(colors,0,count*3),3));
+  }
+  const mats=materialNames.map((name,i)=>primitiveMaterial(name,i,isPoints));
+  const fb=mats.length;
+  mats.push(primitiveMaterial(null,fb,isPoints));
+  geo.clearGroups();
+  for(const g of primGroups){
+   const idx=g.material===null || g.material===undefined
+    ? fb : materialNames.indexOf(g.material);
+   geo.addGroup(g.start,g.count,idx<0?fb:idx);
+  }
+  if(!primGroups.length)geo.addGroup(0,count,fb);
+  group.add(isPoints
+   ? new THREE.Points(geo,mats)
+   : new THREE.LineSegments(geo,mats));
+ };
+ addPrimitive(result.linePosition,result.lineColor,
+  result.lineVertices,result.lineGroups,false);
+ addPrimitive(result.pointPosition,result.pointColor,
+  result.pointVertices,result.pointGroups,true);
+
+ return {
+  object:group,
+  usedMTL:!!mtlMaterials,
+  unmatched,
+  missingMtl,
+  autoMtl,
+  unsupportedMtl:[...unsupportedMtl]
+ };
 }
 
-// 回傳 true 表示已處理（含安全停止）；false 表示交回一般 loader 路徑。
+// 所有 OBJ 統一走索引式串流解析（不分大小）：同一檔案的顯示結果
+// 不因大小走不同解析器而不同（OBJLoader 會丟頂點色以外的差異：
+// 缺法線一律平面、MTL 時不啟用頂點色等）。回傳 false 僅限 ZIP 內
+// 找不到目標 OBJ 時交回一般 loader 路徑備援。
 async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
  const {worker,url}=createOBJWorker();
  const deviceMemory=navigator.deviceMemory;
  const deviceGB=Number(deviceMemory)||4;
- // 中檔案交回 OBJLoader 的快速門檻（超過改索引式完整串流，不抽稀）。
- const objLoaderTarget=deviceGB<=2?80000:deviceGB<=4?150000:300000;
  // 面數警告門檻：超過只警告可能卡頓，仍完整解析，不降級。
  const warnCap=deviceMemory===undefined?3000000
   :deviceGB<=2?1000000:deviceGB<4?2000000:6000000;
@@ -1675,26 +2169,24 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
   setStage(token,18,'掃描完成：'+counts.vertices.toLocaleString()+' 頂點、'+
    counts.triangles.toLocaleString()+' 三角面、'+counted.materials.length+' 種材質');
 
-  const sourceBytes=counts.vertices*12;
-
-  // 中檔案門檻內交回 OBJLoader 完整載入（較快，MTL 由一般路徑處理）；
-  // 超過門檻改索引式完整串流，與大檔案相同管線，不抽稀。
-  if(tier!=='large'){
-   const predictedFullBytes=counts.triangles*96;
-   const needsStreaming=counts.triangles>objLoaderTarget ||
-    sourceBytes+predictedFullBytes>256*1024*1024;
-   if(!needsStreaming)return false;
-  }
+  // 平滑模式：缺法線的面如何補算。全部平面→flatShading；
+  // 全部平滑→群組內平均；混合或部分面有原始法線→逐角分鍵。
+  const smoothingMode=
+   counts.facesWithoutNormals===0 ? 'none'
+   : counts.facesWithNormals>0 ? 'mixed'
+   : counts.smoothFaces>0 && counts.flatFaces>0 ? 'mixed'
+   : counts.smoothFaces>0 ? 'smooth' : 'flat';
 
   // 峰值記憶體估算（不是最終幾何大小）：來源陣列＋輸出容量
   // （含一次 1.5 倍擴容時新舊陣列並存）＋索引＋去重 Map＋
   // 串流文字暫存，最後乘安全係數。估算只作警告顯示，不中止、
   // 不降級——使用者要求寧可卡住也不能有損。
-  const uniqueEst=Math.min(counts.corners,Math.max(65536,
+  const uniqueEst=Math.min(Math.max(counts.corners,1),Math.max(65536,
    Math.ceil(Math.max(counts.vertices,counts.uvs,counts.normals)*1.5)));
   const sourceArrayBytes=
-   counts.vertices*12+counts.uvs*8+counts.normals*12;
-  const outputCapacityBytes=uniqueEst*(12+12+8);
+   counts.vertices*12+counts.uvs*8+counts.normals*12+
+   (counts.vertexColors?counts.vertices*12:0);
+  const outputCapacityBytes=uniqueEst*(12+12+8+(counts.vertexColors?12:0)+1);
   const growthPeakBytes=Math.ceil(outputCapacityBytes*1.5);
   const estimatedBytes=Math.ceil((
    sourceArrayBytes+
@@ -1716,33 +2208,73 @@ async function tryStreamingOBJ(file,isZip,token,tier,zipInfo=null){
    ? '警告：'+warnings.join('；')+'，仍完整載入，可能卡頓或記憶體不足。'
    : '';
   phase='read2';
-  setStage(token,18,(tier==='large'?'大檔案':'中檔案超門檻')+
-   '索引式完整串流解析：'+counts.triangles.toLocaleString()+
+  setStage(token,18,'索引式完整串流解析：'+counts.triangles.toLocaleString()+
    ' 三角面，預估記憶體 '+fmtMB(estimatedBytes)+' MiB。'+warningText);
   const result=await streamOBJPass2(file,worker,isZip,token,progress2,
    {start:50,end:92},
    {type:'begin2',vertices:counts.vertices,uvs:counts.uvs,
     normals:counts.normals,triangles:counts.triangles,corners:counts.corners,
-    uniqueEst},
-   isZip?{...zipOptions,collectAssets:true,
-    mtlName:counted.mtllib?norm(counted.mtllib):null}:null,
+    uniqueEst,hasVertexColors:counts.vertexColors,
+    lineSegments:counts.lineSegments,points:counts.points,
+    smoothingMode},
+   isZip?{...zipOptions,collectAssets:true}:null,
    ()=>{phase='finish';});
   checkToken(token);
   setStage(token,94,'建立索引式幾何與材質…');
-  const built=buildFullOBJ(result,counted.materials,result.assets,isZip);
+  const built=buildFullOBJ(result,counted.materials,result.assets,isZip,
+   {mtllib:counted.mtllib,counts,token});
   installModel(built.object,file.name,'OBJ（索引式完整串流）');
   let note='完整載入完成：'+result.triangles.toLocaleString()+' 個三角面、'+
    result.vertices.toLocaleString()+' 個去重頂點、'+
    counted.materials.length+' 種材質';
+  if(result.lineVertices)note+='、'+(result.lineVertices/2).toLocaleString()+' 條線段';
+  if(result.pointVertices)note+='、'+result.pointVertices.toLocaleString()+' 個點';
   note+=result.hasUV?'，UV 保留'
    :result.uvCount>0?'，UV 部分缺失（缺失處為零，原始 UV 保留）':'，模型無 UV';
   note+=result.hasNormals?'，原始法線保留'
-   :result.normalCount>0?'，法線部分缺失（缺失處為零，原始法線保留）':'，法線重新計算';
-  if(built.usedMTL)note+='，已套用 ZIP 內 MTL 與貼圖';
-  else if(isZip)note+='，ZIP 內無可用 MTL，依 usemtl 名稱給預設材質';
-  else note+='，單檔 OBJ 無外部 MTL，依 usemtl 名稱給預設材質';
+   :result.normalCount>0
+    ?'，法線部分缺失（缺失處以面法線補算，原始法線保留）'
+    :smoothingMode==='smooth'
+     ?'，無法線，依平滑群組計算（'+counts.smoothGroups+' 組）'
+     :smoothingMode==='mixed'
+      ?'，無法線，依平滑群組/平面混合計算'
+      :'，無法線，平面著色';
+  if(result.hasVertexColors){
+   note+='，頂點色保留'+
+    (counts.colorVertices<counts.vertices
+     ?'（'+counts.colorVertices.toLocaleString()+' / '+
+      counts.vertices.toLocaleString()+' 頂點有色，其餘以白色計）':'');
+  }
+  if(built.usedMTL){
+   note+='，已套用 ZIP 內 MTL 與貼圖';
+   if(built.autoMtl)note+='（OBJ 未宣告 mtllib，自動套用唯一 MTL：'+built.autoMtl+'）';
+  }else if(isZip){
+   note+='，ZIP 內無可用 MTL，依 usemtl 名稱給預設材質';
+  }else if(counted.mtllib){
+   note+='，單檔 OBJ 宣告 mtllib「'+counted.mtllib+
+    '」但無外部 MTL 檔案，未套用，依 usemtl 名稱給預設材質';
+  }else{
+   note+='，單檔 OBJ 無外部 MTL，依 usemtl 名稱給預設材質';
+  }
+  if(built.missingMtl.length){
+   note+='；mtllib 宣告的 MTL 在 ZIP 內找不到：'+built.missingMtl.join('、');
+  }
+  if(built.unmatched.length){
+   note+='；usemtl 在 MTL 中無定義、以預設色顯示：'+
+    [...new Set(built.unmatched)].join('、');
+  }
+  if(built.unsupportedMtl.length){
+   note+='；MTL 不支援屬性已忽略：'+built.unsupportedMtl.join('、');
+  }
+  if(counts.unsupported){
+   note+='；忽略 '+counts.unsupported.toLocaleString()+
+    ' 個不支援元素（自由曲面等）';
+  }
   if(result.skipped)note+='；跳過 '+result.skipped.toLocaleString()+' 個索引異常三角面';
+  if(result.skippedLines)note+='；跳過 '+result.skippedLines.toLocaleString()+' 條索引異常線段';
+  if(result.skippedPoints)note+='；跳過 '+result.skippedPoints.toLocaleString()+' 個索引異常點';
   if(warningText)note+='（'+warningText+'）';
+  note+=warningsSuffix();
   setStage(token,100,note);
   return true;
  }finally{
@@ -1792,9 +2324,9 @@ async function loadZIP(file,token){
    :'，串流掃描解壓後共 '+fmtMB(totalUncompressed)+' MB')+
   '，採'+tierLabel(tier)+'流程…');
 
- // OBJ 且解壓後 >8 MiB：串流管線（中：計數決定；大：索引式完整）。
+ // OBJ 不分大小一律走串流管線，顯示結果不因大小而不同。
  // 模型由中央目錄預選，不再是串流遇到的第一個 OBJ。
- if(chosen && modelExt==='obj' && tier!=='small'){
+ if(chosen && modelExt==='obj'){
   if(modelSize>budgets.streamObjBytes){
    setStage(token,0,'安全停止：OBJ 解壓後達 '+fmtMB(modelSize)+
     ' MB，超過串流預算 '+fmtMB(budgets.streamObjBytes)+' MiB；未進行解壓。');
@@ -1805,7 +2337,7 @@ async function loadZIP(file,token){
   });
   checkToken(token);
   if(streamed)return;
-  // 中檔案計數後交回 OBJLoader：落入下方 JSZip 路徑，防護以解壓大小計。
+  // 串流找不到目標 OBJ（異常 ZIP）：落入下方 JSZip 路徑備援。
  }
 
  // JSZip 路徑：解壓前先以解壓後大小做總量與單一模型防護。
@@ -1829,7 +2361,7 @@ async function loadZIP(file,token){
  if(innerGuard.stop){setStage(token,0,innerGuard.stop);return;}
  const warning=guard.warning||innerGuard.warning;
 
- const manager=makeManager();
+ const manager=makeManager(token);
  let mtlText=null;
  if(result.mtlPath){
   mtlText=await zipEntries.get(result.mtlPath).async('text');
@@ -1844,7 +2376,13 @@ async function loadZIP(file,token){
 
  setStage(token,96,'建立場景與統計…');
  installModel(object,file.name,result.modelExt);
- setStage(token,100,warning?'載入完成（警告：'+warning+'）':'載入完成');
+ if(object.userData.loadWarnings){
+  loadWarnings.push(...object.userData.loadWarnings);
+ }
+ const anims=animationCount(object);
+ setStage(token,100,'載入完成'+
+  (anims?'，播放 '+anims+' 個動畫':'')+
+  (warning?'（警告：'+warning+'）':'')+warningsSuffix());
 }
 
 // ==========================================
@@ -1859,8 +2397,8 @@ async function loadSingle(file,token){
  const tier=tierOf(file.size);
  setStage(token,2,format.toUpperCase()+' '+fmtMB(file.size)+' MB，採'+tierLabel(tier)+'流程…');
 
- // 小 OBJ 直接拆最快；中/大 OBJ 走串流管線。
- if(format==='obj' && tier!=='small'){
+ // OBJ 不分大小一律走串流管線，顯示結果不因大小而不同。
+ if(format==='obj'){
   const streamed=await tryStreamingOBJ(file,false,token,tier);
   checkToken(token);
   if(streamed)return;
@@ -1870,9 +2408,7 @@ async function loadSingle(file,token){
  if(guard.stop){setStage(token,0,guard.stop);return;}
 
  const binary=['glb','stl','ply','fbx','3mf'].includes(format);
- const readRange=format==='obj' && tier==='medium'
-  ? {start:20,end:45}
-  : {start:3,end:45};
+ const readRange={start:3,end:45};
  const data=await readFileWithProgress(file,token,readRange,
   '讀取 '+format.toUpperCase(),!binary);
  checkToken(token);
@@ -1880,12 +2416,18 @@ async function loadSingle(file,token){
  const object=await parseWithProgress(token,file.size,
   {start:45,end:94},
   '解析 '+format.toUpperCase()+(guard.warning?'（警告：'+guard.warning+'）':''),
-  ()=>parseModel(file.name,format,data,makeManager()));
+  ()=>parseModel(file.name,format,data,makeManager(token)));
  checkToken(token);
 
  setStage(token,96,'建立場景與統計…');
  installModel(object,file.name,format);
- setStage(token,100,guard.warning?'載入完成（警告：'+guard.warning+'）':'載入完成');
+ if(object.userData.loadWarnings){
+  loadWarnings.push(...object.userData.loadWarnings);
+ }
+ const anims=animationCount(object);
+ setStage(token,100,'載入完成'+
+  (anims?'，播放 '+anims+' 個動畫':'')+
+  (guard.warning?'（警告：'+guard.warning+'）':'')+warningsSuffix());
 }
 
 
@@ -1906,7 +2448,7 @@ function installModel(object,name,format){
  // 貼圖各向異性拉到裝置上限，避免斜角貼圖糊化（顯示品質不降級）。
  const maxAniso=renderer.capabilities.getMaxAnisotropy();
  object.traverse(child=>{
-  if(!child.isMesh)return;
+  if(!child.isMesh && !child.isLine && !child.isPoints)return;
   const mats=Array.isArray(child.material)?child.material:[child.material];
   for(const mat of mats){
    if(!mat)continue;
@@ -1925,24 +2467,15 @@ function installModel(object,name,format){
  let meshes = 0;
 
  const materials = new Set();
+ const animations =
+  object.userData.animations || object.animations || [];
 
  object.traverse(child=>{
 
-  if(!child.isMesh)return;
-
-  meshes++;
+  if(!child.isMesh && !child.isLine && !child.isPoints)return;
 
   const geo = child.geometry;
-
-  if(!geo.attributes.normal){
-   geo.computeVertexNormals();
-  }
-
-  vertices += geo.attributes.position.count;
-
-  faces += geo.index
-   ? geo.index.count/3
-   : geo.attributes.position.count/3;
+  vertices += geo.attributes.position?.count || 0;
 
   const mats = Array.isArray(child.material)
    ? child.material
@@ -1950,13 +2483,34 @@ function installModel(object,name,format){
 
   mats.forEach(m=>materials.add(m));
 
+  if(!child.isMesh)return;
+
+  meshes++;
+
+  if(!geo.attributes.normal){
+   geo.computeVertexNormals();
+  }
+
+  faces += geo.index
+   ? geo.index.count/3
+   : geo.attributes.position.count/3;
+
   child.castShadow = true;
   child.receiveShadow = true;
 
-  // 保留 Three.js 預設視錐剔除
-  child.frustumCulled = true;
+  // 骨骼/動畫模型頂點會離開靜態包圍球，視錐剔除會誤殺整件；
+  // 其餘保留 Three.js 預設視錐剔除。
+  child.frustumCulled = !(child.isSkinnedMesh || animations.length);
 
  });
+
+ // 動畫是模型的一部分：全部播放，render 迴圈持續推進。
+ if(animations.length){
+  currentMixer = new THREE.AnimationMixer(object);
+  for(const clip of animations){
+   currentMixer.clipAction(clip).play();
+  }
+ }
 
  // 置中
  const box = new THREE.Box3().setFromObject(object);
@@ -2045,6 +2599,7 @@ async function loadFile(file){
  if(!file)return;
 
  const token = ++loadingToken;
+ loadWarnings = [];
 
  setProgress(0);
 
@@ -2334,6 +2889,11 @@ function render(now){
  const moving=exploring ? false : controls.update();
 
  if(exploring)updateDroneMovement(delta);
+
+ if(currentMixer){
+  currentMixer.update(delta);
+  scheduleRender();
+ }
 
  renderer.render(scene,camera);
 
