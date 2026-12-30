@@ -657,7 +657,13 @@ async function scanZipEntries(file,token,Unzip,UnzipInflate){
   reader.releaseLock();
  }
  if(abort)return {stop:abort};
- await Promise.all(pending);
+ try{
+  await awaitWithCancel(Promise.all(pending),token,5000,
+   'ZIP 資料不完整或損壞（entry 未正常結束）');
+ }catch(error){
+  if(token!==loadingToken)throw error;
+  return {stop:'安全停止：'+error.message+'；未進行完整解壓。'};
+ }
  if(abort)return {stop:abort};
  checkToken(token);
  return {entries,totalUncompressed:total};
@@ -702,10 +708,13 @@ function releaseURLs(){
 
 function disposeObject(object){
  object.traverse(child=>{
-  if(!child.isMesh && !child.isLine && !child.isPoints)return;
-
+  // 不只 Mesh/Line/Points：Sprite 等物件同樣持有 geometry/material/
+  // texture，漏掉會在換模型時殘留 GPU 資源；SkinnedMesh 的骨骼
+  // boneTexture 需 skeleton.dispose() 才釋放。
   child.geometry?.dispose();
+  child.skeleton?.dispose();
 
+  if(!child.material)return;
   const mats = Array.isArray(child.material)
    ? child.material
    : [child.material];
@@ -721,6 +730,45 @@ function disposeObject(object){
    mat.dispose();
   }
  });
+}
+
+function modelVertexCount(object){
+ let count=0;
+ object.traverse(child=>{
+  if(child.isMesh || child.isLine || child.isPoints){
+   count+=child.geometry?.attributes?.position?.count||0;
+  }
+ });
+ return count;
+}
+
+// 等待可能永遠不 resolve 的 Promise（截斷 ZIP 的 entry final 事件）時，
+// 同時監看取消 token 與逾時，避免舊載入掛住、Worker 與記憶體不釋放。
+async function awaitWithCancel(promise,token,timeoutMs,message){
+ let timer=null,interval=null;
+ try{
+  return await Promise.race([
+   promise,
+   new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error(message)),timeoutMs);
+    interval=setInterval(()=>{
+     if(token!==loadingToken)reject(cancelledError());
+    },200);
+   })
+  ]);
+ }finally{
+  clearTimeout(timer);
+  clearInterval(interval);
+ }
+}
+
+function resetInfo(name){
+ $('name').textContent=name||'無';
+ $('format').textContent='-';
+ $('vertices').textContent='0';
+ $('faces').textContent='0';
+ $('meshes').textContent='0';
+ $('materials').textContent='0';
 }
 
 function disposeCurrentModel(){
@@ -787,13 +835,16 @@ function zipResolve(path,base=''){
  return null;
 }
 
-async function makeZipURL(path){
+async function makeZipURL(path,token=loadingToken){
  if(currentFiles.has(path))return currentFiles.get(path);
 
  const entry = zipEntries.get(path);
  if(!entry)return null;
 
  const blob = await entry.async('blob');
+ // 解壓期間若已被新載入取代，絕不能把舊 URL 寫進全域資源表，
+ // 否則會覆蓋新模型同名貼圖、且舊 URL 無人回收。
+ checkToken(token);
  const url = URL.createObjectURL(blob);
 
  currentZipURLs.push(url);
@@ -819,7 +870,15 @@ function makeManager(token=loadingToken){
   }
   name=name.split('/').pop().split('?')[0];
   const msg='資源載入失敗：'+name;
-  if(!loadWarnings.includes(msg))loadWarnings.push(msg);
+  if(loadWarnings.includes(msg))return;
+  loadWarnings.push(msg);
+  // 貼圖常在「載入完成」訊息顯示後才非同步失敗（MTL preload）：
+  // 此時 warningsSuffix 已輸出，必須直接補進狀態列，否則靜默無貼圖。
+  const status=$('status').textContent;
+  if($('bar').style.width==='100%' &&
+     (status.includes('載入完成') || status.includes('完整載入完成'))){
+   setStatus(status+'；注意：'+msg);
+  }
  };
 
  // 外部資源（貼圖等）以完成數/總數回報實質進度。
@@ -997,7 +1056,7 @@ async function prepareZip(file,token,range={start:3,end:55},chosenPath=null){
   : '';
 
  // 預載主模型和相關依賴
- const mainURL = await makeZipURL(modelPath);
+ const mainURL = await makeZipURL(modelPath,token);
 
  const refList=[...refs];
  let refDone=0;
@@ -1007,7 +1066,7 @@ async function prepareZip(file,token,range={start:3,end:55},chosenPath=null){
   checkToken(token);
   const path = zipResolve(ref,base);
 
-  if(path)await makeZipURL(path);
+  if(path)await makeZipURL(path,token);
 
   refDone++;
   setStage(token,range.start+span*(.7+.3*refDone/Math.max(1,refList.length)),
@@ -1718,12 +1777,13 @@ function makeStreamProgress(token,range,label,totalBytes){
  };
 }
 
-async function streamSingleToWorker(file,worker,token,progress){
+async function streamSingleToWorker(file,worker,token,progress,shouldStop){
  const reader=file.stream().getReader();
  let loaded=0;
  try{
   while(true){
    checkToken(token);
+   if(shouldStop && shouldStop())throw shouldStop();
    const {value,done}=await reader.read();
    if(done)break;
    loaded+=value.byteLength;
@@ -1775,7 +1835,11 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
   if(!found && isTarget){
    found=true;
    entry.ondata=(err,data,final)=>{
-    if(err){rejectEntry(err);return;}
+    if(err){
+     if(!abortError)abortError=err instanceof Error?err:new Error(String(err));
+     rejectEntry(abortError);
+     return;
+    }
     if(data && data.length){
      objBytes+=data.length;
      if(objBytes>maxObjBytes){
@@ -1802,6 +1866,10 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
    let size=0;
    const done=new Promise(resolve=>{
     entry.ondata=(err,data,final)=>{
+     if(err && token===loadingToken){
+      const msg='ZIP 資源解壓失敗：'+entryName;
+      if(!loadWarnings.includes(msg))loadWarnings.push(msg);
+     }
      if(!err && data && data.length){
       countAsset(data.length);
       parts.push(data.slice());
@@ -1825,6 +1893,10 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
    let size=0;
    const done=new Promise(resolve=>{
     entry.ondata=(err,data,final)=>{
+     if(err && token===loadingToken){
+      const msg='ZIP 資源解壓失敗：'+entryName;
+      if(!loadWarnings.includes(msg))loadWarnings.push(msg);
+     }
      if(!err && data && data.length){
       size+=data.length;
       countAsset(data.length);
@@ -1846,6 +1918,7 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
   while(true){
    checkToken(token);
    if(abortError)throw abortError;
+   if(options.shouldStop && options.shouldStop())throw options.shouldStop();
    const {value,done}=await reader.read();
    if(value)loaded+=value.byteLength;
    unzip.push(value||new Uint8Array(),done);
@@ -1859,43 +1932,72 @@ async function streamZipOBJToWorker(file,worker,token,progress,options={}){
  }finally{reader.releaseLock();}
  if(abortError)throw abortError;
  if(!found)return {found:false,mtlTexts,textures,objBytes};
- await entryDone;
- await Promise.all(pending);
+ // 截斷 ZIP 可能永遠不觸發 entry final：逾時/取消都要能脫身，
+ // 否則舊載入掛住、Worker 不 terminate、記憶體不釋放。
+ await awaitWithCancel(
+  Promise.all([entryDone,...pending]),token,5000,
+  'ZIP 資料不完整或損壞（OBJ entry 未正常結束）');
  if(abortError)throw abortError;
  return {found:true,mtlTexts,textures,objBytes};
 }
 
 async function streamOBJPass(file,worker,isZip,token,progress,zipOptions){
  worker.postMessage({type:'begin1'});
- let assets={found:true,mtlTexts:new Map(),textures:new Map()};
- if(isZip){
-  assets=await streamZipOBJToWorker(file,worker,token,progress,
-   {...zipOptions,collectAssets:false});
-  if(!assets.found)return null;
- }else{
-  await streamSingleToWorker(file,worker,token,progress);
- }
+ // 先掛等待器：Worker 在串流中途出錯要立刻中止讀檔，
+ // 不要把整個大檔讀完才發現解析已失敗。
  const countedPromise=waitWorker(worker,'counted',token);
- worker.postMessage({type:'end1'});
- const counted=await countedPromise;
- return {...counted,assets};
+ countedPromise.catch(()=>{});
+ let workerError=null;
+ const onErr=e=>{
+  if(e.data.type==='workerError')workerError=new Error(e.data.message);
+ };
+ worker.addEventListener('message',onErr);
+ const shouldStop=()=>workerError;
+ let assets={found:true,mtlTexts:new Map(),textures:new Map()};
+ try{
+  if(isZip){
+   assets=await streamZipOBJToWorker(file,worker,token,progress,
+    {...zipOptions,collectAssets:false,shouldStop});
+   if(!assets.found)return null;
+  }else{
+   await streamSingleToWorker(file,worker,token,progress,shouldStop);
+  }
+  if(workerError)throw workerError;
+  worker.postMessage({type:'end1'});
+  const counted=await countedPromise;
+  return {...counted,assets};
+ }finally{
+  worker.removeEventListener('message',onErr);
+ }
 }
 
 async function streamOBJPass2(file,worker,isZip,token,progress,finishRange,beginMsg,zipOptions,onReadDone){
  worker.postMessage(beginMsg);
+ const geometryPromise=waitWorker(worker,'geometryFull',token);
+ geometryPromise.catch(()=>{});
+ let workerError=null;
+ const onErr=e=>{
+  if(e.data.type==='workerError')workerError=new Error(e.data.message);
+ };
+ worker.addEventListener('message',onErr);
+ const shouldStop=()=>workerError;
  let assets={found:true,mtlTexts:new Map(),textures:new Map()};
- if(isZip){
-  assets=await streamZipOBJToWorker(file,worker,token,progress,zipOptions);
-  if(!assets.found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
- }else{
-  await streamSingleToWorker(file,worker,token,progress);
+ try{
+  if(isZip){
+   assets=await streamZipOBJToWorker(file,worker,token,progress,
+    {...zipOptions,shouldStop});
+   if(!assets.found)throw new Error('第二次串流時找不到 ZIP 內的 OBJ');
+  }else{
+   await streamSingleToWorker(file,worker,token,progress,shouldStop);
+  }
+  if(workerError)throw workerError;
+  if(onReadDone)onReadDone();
+  worker.postMessage({type:'end2'});
+  const result=await geometryPromise;
+  return {...result,assets};
+ }finally{
+  worker.removeEventListener('message',onErr);
  }
- if(onReadDone)onReadDone();
- const type='geometryFull';
- const geometryPromise=waitWorker(worker,type,token);
- worker.postMessage({type:'end2'});
- const result=await geometryPromise;
- return {...result,assets};
 }
 
 const defaultPalette=[
@@ -2364,7 +2466,8 @@ async function loadZIP(file,token){
  const manager=makeManager(token);
  let mtlText=null;
  if(result.mtlPath){
-  mtlText=await zipEntries.get(result.mtlPath).async('text');
+  const mtlEntry=zipEntries.get(result.mtlPath);
+  if(mtlEntry)mtlText=await mtlEntry.async('text');
  }
  checkToken(token);
 
@@ -2392,7 +2495,7 @@ async function loadZIP(file,token){
 async function loadSingle(file,token){
  const format=ext(file.name);
  if(!supported.includes(format)){
-  throw new Error('不支援的格式');
+  throw new Error('不支援的格式：'+(format||'（無副檔名）')+'（'+file.name+'）');
  }
  const tier=tierOf(file.size);
  setStage(token,2,format.toUpperCase()+' '+fmtMB(file.size)+' MB，採'+tierLabel(tier)+'流程…');
@@ -2436,6 +2539,13 @@ async function loadSingle(file,token){
 // ==========================================
 
 function installModel(object,name,format){
+
+ // 空檔、副檔名與內容不符（如 GLB 改名 .obj）、只有註解的 OBJ
+ // 都會解析出零幾何：明確報錯，不假裝載入成功顯示空白場景。
+ if(modelVertexCount(object)===0){
+  disposeObject(object);
+  throw new Error('模型沒有可顯示的幾何（檔案可能為空、損壞，或副檔名與內容不符）');
+ }
 
  // 只釋放舊模型本體；新模型引用的 Blob URL（ZIP 貼圖等）必須保留，
  // 它們在下一次載入開始的 clearModel() 才統一回收。
@@ -2515,10 +2625,19 @@ function installModel(object,name,format){
  // 置中
  const box = new THREE.Box3().setFromObject(object);
  const center = box.getCenter(new THREE.Vector3());
-
- object.position.sub(center);
-
  const size = box.getSize(new THREE.Vector3());
+
+ if(Number.isFinite(center.x) && Number.isFinite(center.y) &&
+    Number.isFinite(center.z) && Number.isFinite(size.x) &&
+    Number.isFinite(size.y) && Number.isFinite(size.z)){
+  object.position.sub(center);
+ }else{
+  // 座標含 NaN/Infinity 時包圍盒失效：仍完整顯示模型本體，
+  // 相機退回預設距離並揭露，不讓 NaN 傳染相機造成全黑。
+  loadWarnings.push('模型座標含異常值（NaN/Infinity），無法自動置中，已以預設視角顯示');
+  center.set(0,0,0);
+  size.set(10,10,10);
+ }
 
  modelSize = Math.max(
   size.x,size.y,size.z,0.01
@@ -2594,19 +2713,29 @@ function installModel(object,name,format){
 // 11. 載入管理
 // ==========================================
 
-async function loadFile(file){
+async function loadFile(file,note=null){
 
  if(!file)return;
 
  const token = ++loadingToken;
  loadWarnings = [];
+ if(note)loadWarnings.push(note);
 
  setProgress(0);
 
  try{
 
-  // 先釋放舊模型，降低載入期間的記憶體峰值
+  // 空檔與不支援格式在釋放舊模型前就擋下，失敗不毀掉目前畫面。
+  if(file.size===0)throw new Error('檔案是空的（0 bytes）：'+file.name);
+  const fileExt=ext(file.name);
+  if(fileExt!=='zip' && !supported.includes(fileExt)){
+   throw new Error('不支援的格式：'+(fileExt||'（無副檔名）')+'（'+file.name+'）');
+  }
+
+  // 先釋放舊模型，降低載入期間的記憶體峰值；
+  // 統計面板同步歸零，載入失敗/安全停止不殘留舊模型數據。
   clearModel();
+  resetInfo(file.name);
 
   if(ext(file.name)==='zip'){
    await loadZIP(file,token);
@@ -2672,12 +2801,18 @@ drop.addEventListener('drop',e=>{
 
  drop.classList.remove('active');
 
- loadFile(e.dataTransfer.files[0]);
-
 });
 
+// 整個視窗都是拖放目標：丟在畫布上不應被默默吞掉。
 window.addEventListener('dragover',e=>e.preventDefault());
-window.addEventListener('drop',e=>e.preventDefault());
+window.addEventListener('drop',e=>{
+ e.preventDefault();
+ const files=e.dataTransfer.files;
+ if(!files.length)return;
+ loadFile(files[0],files.length>1
+  ?'一次只載入第一個檔案，其餘 '+(files.length-1)+' 個已忽略'
+  :null);
+});
 
 // ==========================================
 // 13. 探索模式（滑鼠指標鎖定）
@@ -2718,6 +2853,11 @@ $('exploreBtn').onclick=()=>{
  if(exploring)leaveExploreMode();
  else enterExploreMode();
 };
+
+// 剛按 ESC 退出時瀏覽器會暫時拒絕重新鎖定：給明確訊息，不默默無反應。
+window.addEventListener('pointerlockerror',()=>{
+ setStatus('無法進入探索模式：瀏覽器拒絕滑鼠鎖定（剛退出時需稍等再試）');
+});
 
 // ==========================================
 // 14. 無人機式自由飛行
@@ -2807,6 +2947,13 @@ function updateLighting(){
 
 $('shadowToggle').addEventListener('change',()=>{
  renderer.shadowMap.enabled = $('shadowToggle').checked;
+ // 執行期切換 shadowMap.enabled 必須讓材質重編譯，否則開關無效。
+ if(currentModel){
+  currentModel.traverse(child=>{
+   const mats=Array.isArray(child.material)?child.material:[child.material];
+   for(const mat of mats)if(mat)mat.needsUpdate=true;
+  });
+ }
  scheduleRender();
 });
 
@@ -2930,6 +3077,8 @@ window.addEventListener('resize',()=>{
  camera.aspect=innerWidth/innerHeight;
  camera.updateProjectionMatrix();
 
+ // 跨螢幕/縮放時 devicePixelRatio 會變：不更新會糊化（有損顯示）。
+ renderer.setPixelRatio(window.devicePixelRatio||1);
  renderer.setSize(innerWidth,innerHeight);
 
  scheduleRender();
